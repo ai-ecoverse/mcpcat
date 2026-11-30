@@ -108,14 +108,15 @@ describe('the agent skill', () => {
   it('ships in the npm package and is declared for pi as a package skill', () => {
     assert.deepEqual(pkg.pi, { skills: ['dist/skills'] });
     assert.equal(readFileSync(builtFile, 'utf8'), skill);
-    const packed = JSON.parse(
+    const report = JSON.parse(
       execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
         cwd: root,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
       })
     );
-    const files = packed[0].files.map((f) => f.path);
+    const packed = Array.isArray(report) ? report[0] : report[pkg.name];
+    const files = packed.files.map((f) => f.path);
     assert.ok(files.includes('dist/skills/mcpcat/SKILL.md'), files.join(' '));
   });
 });
