@@ -59,13 +59,15 @@ test('the pipeline picks its runners, and no runner variable, certification or m
   assert.equal(pkg.scripts.cert, undefined);
 });
 
-test('the shards split exactly the files npm test runs, on Node 26', () => {
+test('the shards split exactly the files npm test runs, on a Node that semantic-release 26 and the package both accept', () => {
   assert.equal(input('test'), undefined);
   assert.equal(input('test-glob'), 'test/integration/*.test.mjs');
   assert.ok(pkg.scripts.test.endsWith(` '${input('test-glob')}'`), pkg.scripts.test);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS|test:unit/);
-  assert.equal(input('node-version'), "'26'");
-  assert.equal(pkg.engines.node, `>=${input('node-version').slice(1, -1)}`);
+  assert.equal(input('node-version'), "'>=26.13.0 <27'");
+  assert.equal(pkg.engines.node, '>=26');
+  const releaser = JSON.parse(read('node_modules/semantic-release/package.json'));
+  assert.match(releaser.engines.node, /^>=26\.13(\.0)?$/);
   assert.equal(pkg.scripts.prepare, 'npm run build && slicc-install-hooks');
   assert.ok(existsSync(join(root, '.githooks/pre-commit')));
 });
