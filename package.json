@@ -64,7 +64,7 @@
     "@ai-ecoverse/slicc-kernel": "1.195.34",
     "@ai-ecoverse/slicc-shared-web": "3.1.0",
     "@ai-ecoverse/slicc-vault": "1.30.4",
-    "@biomejs/biome": "2.6.8",
+    "@biomejs/biome": "2.6.9",
     "@earendil-works/pi-codemode": "1.6.0",
     "@earendil-works/pi-mcp": "1.6.0",
     "@types/node": "26.6.7",
