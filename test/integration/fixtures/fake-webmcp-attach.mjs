@@ -3,6 +3,7 @@ import {
   existsSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -21,6 +22,11 @@ const stateFile = process.env.FAKE_PWCLI_ATTACH_STATE;
 const tab = args.includes('--tab') ? value('--tab') : 'TAB1';
 const session = value('-s');
 const work = join(process.env.TMPDIR || '/tmp', session);
+const put = (name, text) => {
+  const pending = join(work, `.${process.pid}-${name}`);
+  writeFileSync(pending, text);
+  renameSync(pending, join(work, name));
+};
 const origin = 'https://shop.example.com';
 const record = (extra) => {
   if (process.env.FAKE_PWCLI_LOG)
@@ -221,16 +227,13 @@ if (command === 'eval-attach') {
   } else if (expression.includes('?.dispose()')) process.stdout.write('null');
   else if (expression.includes('?.refresh(')) {
     const id = JSON.parse(/refresh\((.*)\)/.exec(expression)[1]);
-    writeFileSync(
-      join(work, `refresh-${value('--frame')}`),
-      JSON.stringify({ id, frame: value('--frame') })
-    );
+    put(`refresh-${value('--frame')}`, JSON.stringify({ id, frame: value('--frame') }));
     process.stdout.write('{}');
   } else if (expression.includes('bridge.refresh()')) {
     if (process.env.FAKE_PWCLI_FRAMES_AFTER_LISTS) {
       const file = join(work, 'list-count');
       const count = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
-      writeFileSync(file, String(count + 1));
+      put('list-count', String(count + 1));
     }
     if (process.env.FAKE_PWCLI_HANG_LIST) {
       if (process.env.FAKE_PWCLI_DIALOG_URL) await fetch(process.env.FAKE_PWCLI_DIALOG_URL);
