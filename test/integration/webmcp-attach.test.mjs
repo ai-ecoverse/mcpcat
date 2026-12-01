@@ -1,7 +1,7 @@
 import './helpers/isolate.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, it } from 'node:test';
@@ -12,6 +12,11 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = mkdtempSync(join(tmpdir(), 'mcpcat-webmcp-attach-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let next = 0;
+
+function replace(path, text) {
+  writeFileSync(`${path}.next`, text);
+  renameSync(`${path}.next`, path);
+}
 
 async function serve(t, extra = [], env = {}) {
   const log = join(scratch, `log-${++next}`);
@@ -285,7 +290,7 @@ it('publishes changed tools from attachment messages and retains the TTL cache',
     s.entries().filter((entry) => entry.expression?.includes('bridge.refresh')).length,
     before
   );
-  writeFileSync(fixture, JSON.stringify([{ ...tool, name: 'second' }]));
+  replace(fixture, JSON.stringify([{ ...tool, name: 'second' }]));
   const notification = new Promise((resolve) => {
     const check = setInterval(() => {
       if (!s.lines.some((line) => line.method === 'notifications/tools/list_changed')) return;
@@ -359,7 +364,7 @@ it('preserves live listing failures, unavailable hints and recovery throughout a
     const notifications = () =>
       s.lines.filter((line) => line.method === 'notifications/tools/list_changed').length;
     const before = notifications();
-    writeFileSync(snapshot, JSON.stringify(value));
+    replace(snapshot, JSON.stringify(value));
     const deadline = Date.now() + 3000;
     while (notifications() === before && Date.now() < deadline)
       await new Promise((resolve) => setTimeout(resolve, 20));

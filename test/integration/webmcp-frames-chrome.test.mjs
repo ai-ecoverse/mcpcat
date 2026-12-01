@@ -12,28 +12,75 @@ import { mcpcatArgs } from './helpers/bin.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = mkdtempSync(join(tmpdir(), 'mcpcat-frames-chrome-'));
+const release = 'https://github.com/ai-ecoverse/slicc-cdp/releases/download/v1.54.0';
+const pinned = {
+  'darwin-arm64': [
+    'playwright-cli-darwin-arm64',
+    '426813efc602232ec4a48b087bee334ae47d4675d2a90141e2b255a2b0e3624a',
+  ],
+  'darwin-x64': [
+    'playwright-cli-darwin-amd64',
+    'fd582d7508f9611a4a011ed23c7506f5063a30bb8c8c023927e1f8a96b5bb9bb',
+  ],
+  'linux-arm64': [
+    'playwright-cli-linux-arm64',
+    'ff95ef508f5b34ab2ba27a0d2382797a17043d67225f06ecdfc65893578a1025',
+  ],
+  'linux-x64': [
+    'playwright-cli-linux-amd64',
+    '76eadf144b1d564be8fa48bc5b04eb4ef43d8562010f609d0789d0fd13450685',
+  ],
+  'win32-arm64': [
+    'playwright-cli-windows-arm64.exe',
+    '6a23fe9cc70463aff12dce064abf1b611a2f9ab8a20eee9fdd566a5b67754bc6',
+  ],
+  'win32-x64': [
+    'playwright-cli-windows-amd64.exe',
+    '184df44499c8c50f9a7946dfa91220ce220b613e4803317b82c092b646d37e1c',
+  ],
+};
 let chrome;
 let second;
 let cli = 'playwright-cli';
 let endpoint;
 
-before(async () => {
+async function download(url) {
+  const deadline = Date.now() + 60000;
+  const failures = [];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(left) });
+      if (response.status === 200) return Buffer.from(await response.arrayBuffer());
+      await response.body?.cancel().catch(() => {});
+      failures.push(`HTTP ${response.status}`);
+    } catch (error) {
+      failures.push(String(error.cause?.message ?? error.message));
+    }
+  }
+  assert.fail(
+    `downloading ${url} failed after ${failures.length} attempts: ${failures.join('; ')}`
+  );
+}
+
+async function setup() {
   try {
     assert.match(
       execFileSync(cli, ['--version'], { encoding: 'utf8' }),
       /playwright-cli 1\.(?:5[4-9]|[6-9]\d)\./
     );
   } catch {
-    const arch = process.arch === 'x64' ? 'amd64' : process.arch;
-    const asset = `playwright-cli-${process.platform}-${arch}${process.platform === 'win32' ? '.exe' : ''}`;
-    const base = 'https://github.com/ai-ecoverse/slicc-cdp/releases/download/v1.54.0';
-    const response = await fetch(`${base}/${asset}`);
-    assert.equal(response.status, 200);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    const sums = await fetch(`${base}/SHA256SUMS`).then((r) => r.text());
-    const line = sums.split('\n').find((line) => line.trim().endsWith(` ${asset}`));
-    assert.ok(line, asset);
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), line.split(/\s+/)[0]);
+    const platform = `${process.platform}-${process.arch}`;
+    assert.ok(pinned[platform], `no pinned playwright-cli 1.54.0 for ${platform}`);
+    const [asset, sha256] = pinned[platform];
+    const bytes = await download(`${release}/${asset}`);
+    assert.equal(
+      createHash('sha256').update(bytes).digest('hex'),
+      sha256,
+      `${asset} does not match its pinned sha256`
+    );
     cli = join(scratch, asset);
     writeFileSync(cli, bytes);
     chmodSync(cli, 0o700);
@@ -50,7 +97,9 @@ before(async () => {
     .trim()
     .split('\n');
   endpoint = `ws://127.0.0.1:${port}${path}`;
-});
+}
+
+before(setup, { timeout: 120000 });
 
 after(async () => {
   await chrome?.close();
