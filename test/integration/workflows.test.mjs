@@ -20,7 +20,7 @@ test('ci.yml is the only workflow and calls slicc-shared-web pipeline.yml at the
   assert.deepEqual(readdirSync(join(root, '.github/workflows')), ['ci.yml']);
   assert.deepEqual(readdirSync(join(root, '.github')), ['workflows']);
   const version = pkg.devDependencies['@ai-ecoverse/slicc-shared-web'];
-  assert.match(version, /^2\.\d+\.\d+$/);
+  assert.match(version, /^3\.\d+\.\d+$/);
   assert.match(
     ci,
     new RegExp(
@@ -59,13 +59,18 @@ test('the pipeline picks its runners, and no runner variable, certification or m
   assert.equal(pkg.scripts.cert, undefined);
 });
 
-test('the shards split exactly the files npm test runs, on a Node that semantic-release 26 and the package both accept', () => {
+test('the shards split exactly the files npm test runs, on Node 26 as the package needs, and the release runs on the pipeline default release-node-version that semantic-release 26 accepts', () => {
   assert.equal(input('test'), undefined);
   assert.equal(input('test-glob'), 'test/integration/*.test.mjs');
   assert.ok(pkg.scripts.test.endsWith(` '${input('test-glob')}'`), pkg.scripts.test);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS|test:unit/);
-  assert.equal(input('node-version'), "'>=26.13.0 <27'");
+  assert.equal(input('node-version'), "'26'");
   assert.equal(pkg.engines.node, '>=26');
+  assert.equal(input('release-node-version'), undefined);
+  const [major, minor] = pkg.devDependencies['@ai-ecoverse/slicc-shared-web']
+    .split('.')
+    .map(Number);
+  assert.ok(major > 3 || (major === 3 && minor >= 1), 'release-node-version needs pipeline v3.1.0');
   const releaser = JSON.parse(read('node_modules/semantic-release/package.json'));
   assert.match(releaser.engines.node, /^>=26\.13(\.0)?$/);
   assert.equal(pkg.scripts.prepare, 'npm run build && slicc-install-hooks');
