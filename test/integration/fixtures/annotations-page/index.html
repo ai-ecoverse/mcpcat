@@ -26,9 +26,9 @@
     }
     window.previews = [];
     </script>
-    <p id="target" style="margin:40px">Feedback target</p>
-    <input id="field" value="select me please" style="margin:40px">
-    <p id="control" style="margin:40px">Control target</p>
+    <p id="target" style="margin: 40px;">Feedback target</p>
+    <input id="field" value="select me please" style="margin: 40px;">
+    <p id="control" style="margin: 40px;">Control target</p>
     <script>
     document.addEventListener('oaiannotationcontrolchange', (e) =>
       previews.push(`${e.detail.action}:${e.detail.value}`)
