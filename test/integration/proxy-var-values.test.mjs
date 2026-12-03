@@ -207,6 +207,7 @@ describe('proxy: hides each ${VAR} value of a header', () => {
   }
 
   it('sends the expanded mcp.json header upstream', async () => {
+    await call(proxies.config.url, 'headers');
     const seen = await (await fetch(`${up.base}/seen`)).json();
     assert.ok(seen.some((e) => e.headers.authorization === `Bearer ${MARK}`));
     assert.ok(!seen.some((e) => (e.headers.authorization ?? '').includes('${')));
