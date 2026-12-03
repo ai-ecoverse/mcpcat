@@ -62,7 +62,7 @@
   "devDependencies": {
     "@ai-ecoverse/slicc-cdp": "2.10.1",
     "@ai-ecoverse/slicc-kernel": "1.199.4",
-    "@ai-ecoverse/slicc-shared-web": "3.4.1",
+    "@ai-ecoverse/slicc-shared-web": "3.5.0",
     "@ai-ecoverse/slicc-vault": "1.30.8",
     "@biomejs/biome": "2.6.9",
     "@earendil-works/pi-codemode": "1.6.1",
