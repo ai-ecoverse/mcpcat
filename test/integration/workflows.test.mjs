@@ -62,6 +62,7 @@ test('the pipeline picks its runners, and no runner variable, certification or m
 test('the shards split exactly the files npm test runs, on Node 26 as the package needs, and the release runs on the pipeline default release-node-version that semantic-release 26 accepts', () => {
   assert.equal(input('test'), undefined);
   assert.equal(input('test-glob'), 'test/integration/*.test.mjs');
+  assert.equal(input('test-model'), 'select');
   assert.ok(pkg.scripts.test.endsWith(` '${input('test-glob')}'`), pkg.scripts.test);
   assert.doesNotMatch(pkg.scripts.test, /NODE_OPTIONS|test:unit/);
   assert.equal(input('node-version'), "'26'");
