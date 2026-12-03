@@ -1,6 +1,6 @@
 import './helpers/isolate.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createNodeKernel, fetchTransport, hostUrl, nodeTransport } from './helpers/kernel.mjs';
@@ -36,6 +36,7 @@ describe('literal secrets in a Cookie header', () => {
 
   before(() => {
     home = scratchHome('cookie-literal');
+    writeFileSync(join(home, '.pi/agent/mcp.json'), '{"mcpServers":{}}\n');
   });
 
   const accepted = {

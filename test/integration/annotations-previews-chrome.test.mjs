@@ -4,20 +4,30 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
+import { warmUp } from './helpers/warm.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const WORLD = 'mcpcat-annotations-previews';
 let chrome;
 let scripts;
+let warmed;
 
-before(async () => {
+async function setup() {
   const mod = await import(pathToFileURL(join(root, 'src/serve/annotations.ts')).href);
   scripts = mod.pageScripts('mcpcat-annotations-previews', true);
   chrome = await launch({
     roots: [['/', join(root, 'test/integration/fixtures/annotations-page/')]],
     coverage: [],
   });
-});
+  warmed = await warmUp(chrome, {
+    filePath: fileURLToPath(import.meta.url),
+    name: 'warms up keyboard input on a first page',
+    path: '/warm.html',
+    selector: '#warm',
+  });
+}
+
+before(setup, { timeout: 60000 });
 
 after(() => chrome?.close());
 
@@ -97,17 +107,8 @@ async function settled(page, count) {
 }
 
 describe('annotation previews in Chrome', () => {
-  it('warms up keyboard input on a first page', async (t) => {
-    const page = await chrome.page(t);
-    await page.goto('/warm.html');
-    await page.until(() => document.title === 'ready');
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline) {
-      await page.press('a');
-      if (await page.evaluate(() => document.getElementById('warm').value.length > 0)) return;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.fail('keyboard input never reached the warm-up page');
+  it('warms up keyboard input on a first page', () => {
+    assert.ok(warmed, 'keyboard input never reached the warm-up page');
   });
 
   it('resets every saved preview once on Exit, and re-entry and a later Send add nothing else', async (t) => {

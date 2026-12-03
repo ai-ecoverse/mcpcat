@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { waitForAuthorizeUrl } from './helpers/authorize.mjs';
 
@@ -611,21 +611,19 @@ describe('auth: no secrets leak', () => {
 });
 
 describe('auth: token store interop with pi', () => {
+  const key = 'mcp__test_server|https://example.com/mcp';
   let tempDir;
+  let authPath;
 
   before(() => {
     tempDir = join(tmpdir(), `mcpcat-interop-${Date.now()}`);
     mkdirSync(join(tempDir, 'agent'), { recursive: true });
+    authPath = join(tempDir, 'agent', 'mcp-auth.json');
   });
 
-  after(() => {
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
-  it('reads a pi-written mcp-auth.json', () => {
-    const authPath = join(tempDir, 'agent', 'mcp-auth.json');
+  beforeEach(() => {
     const piState = {
-      'mcp__test_server|https://example.com/mcp': {
+      [key]: {
         serverUrl: 'https://example.com/mcp',
         tokens: {
           access_token: 'pi_token_123',
@@ -637,17 +635,25 @@ describe('auth: token store interop with pi', () => {
       },
     };
     writeFileSync(authPath, `${JSON.stringify(piState, null, 2)}\n`, { mode: 0o600 });
+  });
 
-    const { status } = runHost(['info', 'https://example.com/mcp'], {
+  after(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const runInfo = () =>
+    runHost(['info', 'https://example.com/mcp'], {
       env: { PI_CODING_AGENT_DIR: join(tempDir, 'agent') },
     });
+
+  it('reads a pi-written mcp-auth.json', () => {
+    const { status } = runInfo();
     assert.ok(status === 0 || status === 3, `unexpected status ${status}`);
   });
 
   it('pi key format matches after mcpcat write', () => {
-    const authPath = join(tempDir, 'agent', 'mcp-auth.json');
+    runInfo();
     const data = JSON.parse(readFileSync(authPath, 'utf8'));
-    const key = 'mcp__test_server|https://example.com/mcp';
     assert.ok(data[key], 'key should exist');
     assert.equal(data[key].tokens.access_token, 'pi_token_123');
   });

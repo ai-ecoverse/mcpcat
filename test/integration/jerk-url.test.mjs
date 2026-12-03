@@ -53,6 +53,22 @@ describe('jerk without mcp:url ids: URL-only targets use pi store', () => {
     return existsSync(log) ? readFileSync(log, 'utf8') : '';
   }
 
+  async function signIn() {
+    const proc = spawn(process.execPath, [hostBin, 'login', url, '--no-browser'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...env() },
+    });
+    let stderr = '';
+    proc.stderr.on('data', (c) => {
+      stderr += c;
+    });
+    const authorizeUrl = await waitForAuthorizeUrl(proc, () => stderr);
+    const res = await fetch(authorizeUrl, { redirect: 'manual' });
+    proc.stdin.end(`${res.headers.get('location')}\n`);
+    const code = await new Promise((r) => proc.on('close', r));
+    return { code, stderr };
+  }
+
   before(async () => {
     tmp = mkdtempSync(join(tmpdir(), 'mcpcat-jerk-url-'));
     binDir = join(tmp, 'bin');
@@ -103,18 +119,7 @@ exit 2
 
   it('login on a URL signs in through pi store and call then succeeds', async () => {
     rmSync(log, { force: true });
-    const proc = spawn(process.execPath, [hostBin, 'login', url, '--no-browser'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, ...env() },
-    });
-    let stderr = '';
-    proc.stderr.on('data', (c) => {
-      stderr += c;
-    });
-    const authorizeUrl = await waitForAuthorizeUrl(proc, () => stderr);
-    const res = await fetch(authorizeUrl, { redirect: 'manual' });
-    proc.stdin.end(`${res.headers.get('location')}\n`);
-    const code = await new Promise((r) => proc.on('close', r));
+    const { code, stderr } = await signIn();
     assert.equal(code, 0, stderr);
     const store = JSON.parse(readFileSync(join(tmp, '.pi', 'agent', 'mcp-auth.json'), 'utf8'));
     const entry = Object.values(store)[0];
@@ -130,7 +135,9 @@ exit 2
     assert.doesNotMatch(jerkCalls(), /mcp:url:/);
   });
 
-  it('logout on a URL uses pi store', () => {
+  it('logout on a URL uses pi store', async () => {
+    const { code, stderr } = await signIn();
+    assert.equal(code, 0, stderr);
     rmSync(log, { force: true });
     const r = run(['logout', url]);
     assert.equal(r.status, 0, r.stderr);
