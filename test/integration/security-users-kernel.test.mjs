@@ -32,6 +32,7 @@ describe('security: DAC under users enforce (alice and bob)', {
   let kernel;
   let before0;
   let url;
+  let adds;
 
   before(async () => {
     srv = await startFixture('server-2026-http.mjs');
@@ -65,6 +66,11 @@ describe('security: DAC under users enforce (alice and bob)', {
     await kernel.users.add({ name: 'bob' });
     before0 = (await run(kernel, ['kernel-probe-walk'])).stdout.trim().split('\n');
     url = `${hostUrl(srv.port)}/mcp`;
+    adds = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        run(kernel, ['mcpcat', 'add', `s${i}`, url], { user: 'alice' })
+      )
+    );
   });
 
   after(() => {
@@ -73,11 +79,6 @@ describe('security: DAC under users enforce (alice and bob)', {
   });
 
   it("alice's ten parallel adds all land in her mcp.json, and she can use them", async () => {
-    const adds = await Promise.all(
-      Array.from({ length: 10 }, (_, i) =>
-        run(kernel, ['mcpcat', 'add', `s${i}`, url], { user: 'alice' })
-      )
-    );
     assert.deepEqual(
       adds.filter((a) => a.status !== 0).map((a) => a.stderr),
       []

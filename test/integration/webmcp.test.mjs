@@ -4,7 +4,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mcpcatArgs } from './helpers/bin.mjs';
 
@@ -549,6 +549,9 @@ describe('serve --webmcp', () => {
 
   describe('HTTP transport', () => {
     let server;
+    before(async () => {
+      server = await startWebMcpHttp();
+    });
     after(async () => {
       if (server?.child) {
         try {
@@ -558,7 +561,6 @@ describe('serve --webmcp', () => {
     });
 
     it('serves tools over HTTP', async () => {
-      server = await startWebMcpHttp();
       const listResult = await rpcCall(server.port, 'tools/list', {});
       assert.ok(listResult.result);
       assert.ok(Array.isArray(listResult.result.tools));
@@ -566,7 +568,6 @@ describe('serve --webmcp', () => {
     });
 
     it('calls tools over HTTP with _meta', async () => {
-      if (!server) server = await startWebMcpHttp();
       const callResult = await rpcCall(server.port, 'tools/call', {
         name: 'get_price',
         arguments: { productId: 'http-test' },

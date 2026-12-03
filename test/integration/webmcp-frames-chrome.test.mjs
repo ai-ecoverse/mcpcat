@@ -9,6 +9,7 @@ import { after, before, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { mcpcatArgs } from './helpers/bin.mjs';
+import { warmUp } from './helpers/warm.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = mkdtempSync(join(tmpdir(), 'mcpcat-frames-chrome-'));
@@ -43,6 +44,7 @@ let chrome;
 let second;
 let cli = 'playwright-cli';
 let endpoint;
+let warmed;
 
 async function download(url) {
   const deadline = Date.now() + 60000;
@@ -97,9 +99,15 @@ async function setup() {
     .trim()
     .split('\n');
   endpoint = `ws://127.0.0.1:${port}${path}`;
+  warmed = await warmUp(chrome, {
+    filePath: fileURLToPath(import.meta.url),
+    name: 'warms up the first Chrome page before the frame test',
+    path: '/',
+    selector: 'input',
+  });
 }
 
-before(setup, { timeout: 120000 });
+before(setup, { timeout: 150000 });
 
 after(async () => {
   await chrome?.close();
@@ -107,17 +115,8 @@ after(async () => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-it('warms up the first Chrome page before the frame test', async (t) => {
-  const page = await chrome.page(t);
-  await page.goto('/');
-  await page.until(() => document.title === 'ready');
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    await page.press('a');
-    if (await page.evaluate(() => document.querySelector('input').value.length > 0)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.fail('keyboard input never reached the warm-up page');
+it('warms up the first Chrome page before the frame test', () => {
+  assert.ok(warmed, 'keyboard input never reached the warm-up page');
 });
 
 it('lists and calls requested child tools and excludes unrequested and policy-denied tools', {

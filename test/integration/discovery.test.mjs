@@ -286,7 +286,7 @@ describe('discovery: inbox', () => {
     assert.ok(r.stdout.includes('empty'));
   });
 
-  it('lists candidates after from-discovery', () => {
+  const fromDiscovery = () => {
     const event =
       '{"v":1,"standard":"ucp","origin":"https://shop.test","url":"https://shop.test/.well-known/ucp","via":"well-known","page":"https://shop.test/","targetId":"t","status":"valid","summary":{"version":"2026-08-25","services":{"catalog":[{"transport":"mcp","endpoint":"https://shop.test/mcp"}]},"capabilities":[],"paymentHandlers":[]}}';
     runMcpcat(['add', '--from-discovery', '-'], {
@@ -294,6 +294,10 @@ describe('discovery: inbox', () => {
       piDir,
       input: event,
     });
+  };
+
+  it('lists candidates after from-discovery', () => {
+    fromDiscovery();
 
     const r = runMcpcat(['inbox'], { stateHome, piDir });
     assert.equal(r.status, 0);
@@ -305,6 +309,7 @@ describe('discovery: inbox', () => {
   });
 
   it('lists candidates as JSON', () => {
+    fromDiscovery();
     const r = runMcpcat(['inbox', '--json'], { stateHome, piDir });
     assert.equal(r.status, 0);
     const parsed = JSON.parse(r.stdout);

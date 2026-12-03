@@ -102,6 +102,7 @@ describe('kernel: a non-root user with an unwritable config directory', () => {
   });
 
   it('a token store it cannot read counts as empty', async () => {
+    await kernel.writeFile(TOKENS, LEGACY_STORE);
     await kernel.chmod(TOKENS, 0o600);
     const open = await cone('tools', 'open');
     assert.equal(open.status, 0, open.stderr);

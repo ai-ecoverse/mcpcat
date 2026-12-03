@@ -6,17 +6,25 @@ import { after, before, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch } from '@ai-ecoverse/slicc-shared-web/harness';
 import { createNodeKernel } from './helpers/kernel.mjs';
+import { warmUp } from './helpers/warm.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 let chrome;
 let kernel;
+let warmed;
 
-before(async () => {
+async function setup() {
   chrome = await launch({
     roots: [['/', join(root, 'test/integration/fixtures/webmcp-page')]],
     coverage: [],
     extension: false,
     args: ['--disable-blink-features=WebMCP'],
+  });
+  warmed = await warmUp(chrome, {
+    filePath: fileURLToPath(import.meta.url),
+    name: 'warms up the first Chrome page',
+    path: '/',
+    selector: '#warm',
   });
   const [port, endpoint] = readFileSync(join(chrome.profile, 'DevToolsActivePort'), 'utf8')
     .trim()
@@ -64,24 +72,17 @@ before(async () => {
   assert.ok(found, cli.stdout);
   const [major, minor] = found.slice(1).map(Number);
   assert.ok(major > 1 || (major === 1 && minor >= 52), cli.stdout);
-});
+}
+
+before(setup, { timeout: 60000 });
 
 after(async () => {
   kernel?.terminate();
   await chrome?.close();
 });
 
-it('warms up the first Chrome page', async (t) => {
-  const page = await chrome.page(t);
-  await page.goto('/');
-  await page.until(() => document.title === 'ready');
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    await page.press('a');
-    if (await page.evaluate(() => document.getElementById('warm').value.length > 0)) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.fail('keyboard input never reached the warm-up page');
+it('warms up the first Chrome page', () => {
+  assert.ok(warmed, 'keyboard input never reached the warm-up page');
 });
 
 it('lists and calls a tool registered by the first inline head script through serve --webmcp', {

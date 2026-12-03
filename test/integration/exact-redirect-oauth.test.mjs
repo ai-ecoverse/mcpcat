@@ -46,6 +46,7 @@ describe('exact-match redirect_uri (ClickHouse-like AS)', () => {
   let env;
   let url;
   let store;
+  let signedIn;
 
   before(async () => {
     as = await startFixture('exact-redirect-oauth-as.mjs');
@@ -64,12 +65,13 @@ describe('exact-match redirect_uri (ClickHouse-like AS)', () => {
       join(home, '.pi/agent/mcp.json'),
       JSON.stringify({ mcpServers: { ch: { url } } }, null, 2)
     );
+    signedIn = await login('ch', env);
   });
 
   after(() => as?.child.kill('SIGTERM'));
 
   it('registers and authorizes with the identical redirect_uri string', async () => {
-    const r = await login('ch', env);
+    const r = signedIn;
     assert.equal(r.status, 0, r.err);
     const log = await (await fetch(`${as.base}/log`)).json();
     assert.equal(log.clients.length, 1);
@@ -279,6 +281,7 @@ describe('exact-match redirect_uri scenarios that fail on base oauth', () => {
   let env;
   let url;
   let store;
+  let seeded;
 
   before(async () => {
     as = await startFixture('exact-redirect-oauth-as.mjs');
@@ -297,12 +300,13 @@ describe('exact-match redirect_uri scenarios that fail on base oauth', () => {
       join(home, '.pi/agent/mcp.json'),
       JSON.stringify({ mcpServers: { ch: { url, oauth: { clientRegistration: 'dcr' } } } }, null, 2)
     );
+    seeded = await login('ch', env);
   });
 
   after(() => as?.child.kill('SIGTERM'));
 
-  it('seeds auth state with a successful login', async () => {
-    const r = await login('ch', env);
+  it('seeds auth state with a successful login', () => {
+    const r = seeded;
     assert.equal(r.status, 0, r.err);
     assert.ok(existsSync(store));
   });
