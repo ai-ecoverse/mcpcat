@@ -61,7 +61,7 @@
   },
   "devDependencies": {
     "@ai-ecoverse/slicc-cdp": "2.15.5",
-    "@ai-ecoverse/slicc-kernel": "1.201.1",
+    "@ai-ecoverse/slicc-kernel": "1.201.6",
     "@ai-ecoverse/slicc-shared-web": "3.5.6",
     "@ai-ecoverse/slicc-vault": "1.30.9",
     "@biomejs/biome": "2.6.9",
