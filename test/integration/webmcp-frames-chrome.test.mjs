@@ -9,6 +9,7 @@ import { after, before, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launch, serve } from '@ai-ecoverse/slicc-shared-web/harness';
 import { mcpcatArgs } from './helpers/bin.mjs';
+import { download } from './helpers/download.mjs';
 import { warmUp } from './helpers/warm.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -45,27 +46,6 @@ let second;
 let cli = 'playwright-cli';
 let endpoint;
 let warmed;
-
-async function download(url) {
-  const deadline = Date.now() + 60000;
-  const failures = [];
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(left) });
-      if (response.status === 200) return Buffer.from(await response.arrayBuffer());
-      await response.body?.cancel().catch(() => {});
-      failures.push(`HTTP ${response.status}`);
-    } catch (error) {
-      failures.push(String(error.cause?.message ?? error.message));
-    }
-  }
-  assert.fail(
-    `downloading ${url} failed after ${failures.length} attempts: ${failures.join('; ')}`
-  );
-}
 
 async function setup() {
   try {
