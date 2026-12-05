@@ -208,6 +208,11 @@ describe('security: proxy is pinned to its upstream and never forwards its beare
   });
 
   it('does not forward its own bearer upstream', async () => {
+    const r = await raw(s.port, {
+      headers: { Authorization: `Bearer ${s.bearer}` },
+      body: rpc('tools/list'),
+    });
+    assert.equal(r.status, 200);
     const seen = await (await fetch(`${up.base}/seen`)).json();
     assert.ok(seen.length > 0);
     assert.equal(seen.filter((e) => (e.headers.authorization ?? '').includes(s.bearer)).length, 0);
