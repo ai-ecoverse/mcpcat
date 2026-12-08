@@ -2500,6 +2500,7 @@ async function runHttpServer(
   const stopCalls = new AbortController();
   const activeCalls = new Set<Promise<HttpResponse>>();
   const streams = new Map<Promise<void>, { close(): void }>();
+  const open = new Map<Promise<void>, { close(): void }>();
 
   const shutdown = (sig: keyof typeof SIGNAL_EXIT) => {
     if (shutdownRequested) return;
@@ -2564,12 +2565,15 @@ async function runHttpServer(
 
   try {
     for await (const connection of listener) {
-      if (shutdownRequested) break;
       const conn = connection as {
         readonly readable: ReadableStream<Uint8Array>;
         readonly writable: WritableStream<Uint8Array>;
         close(): void;
       };
+      if (shutdownRequested) {
+        conn.close();
+        break;
+      }
       const served: Promise<void> = handleConnection(
         conn.readable,
         conn.writable,
@@ -2577,15 +2581,18 @@ async function runHttpServer(
           const response = await handler(request, signal);
           if (response.stream) streams.set(served, conn);
           return response;
-        }
+        },
+        stopCalls.signal
       )
         .catch(() => {})
         .finally(() => {
           streams.delete(served);
+          open.delete(served);
           try {
             conn.close();
           } catch {}
         });
+      open.set(served, conn);
     }
   } catch {
     if (!shutdownRequested) throw new Error('listener closed unexpectedly');
@@ -2597,6 +2604,7 @@ async function runHttpServer(
     } catch {}
   }
   await Promise.allSettled([...activeCalls]);
+  await endStreams(open);
 
   return exitCode;
 }

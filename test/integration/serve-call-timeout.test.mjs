@@ -425,6 +425,33 @@ describe('serve on the host: --call-timeout and abort paths clear their timers (
     assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
   });
 
+  it('http: SIGTERM closes an idle kept-alive connection at once, not when serve exits', async () => {
+    const pidFile = join(home, 'http-idle-stubborn.pid');
+    const serve = startHostHttp([
+      `stubborn: ${process.execPath} ${hangCli} ${pidFile}`,
+      `say: ${process.execPath} ${serveCli} echo {text}`,
+    ]);
+    const url = await serve.url;
+    const idle = await openSocket(url);
+    idle.write(rawRequest(url, call(1, 'say', { text: 'warm' })));
+    await waitUntil(() => /warm/.test(idle.received), 'the kept-alive socket to be served');
+    const closed = new Promise((resolve) => idle.on('close', () => resolve(Date.now())));
+    const busy = await openSocket(url);
+    busy.write(rawRequest(url, call(2, 'stubborn')));
+    await waitUntil(() => readPid(pidFile), 'the stubborn tool to record its pid');
+    const started = Date.now();
+    serve.child.kill('SIGTERM');
+    const closedAfter = (await closed) - started;
+    await serve.exited;
+    const exitedAfter = Date.now() - started;
+    busy.destroy();
+    assert.ok(closedAfter < 1_000, `the idle connection stayed open ${closedAfter} ms`);
+    assert.ok(exitedAfter >= shutdownGraceMs, `serve exited after ${exitedAfter} ms`);
+    const probe = probeOf(serve.stderr);
+    assertNoCallTimer(probe, longTimeoutMs, serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
   it('http: SIGTERM with a call in flight exits at once and leaves no kill-grace timer (#386)', async () => {
     const pidFile = join(home, 'http-shutdown.pid');
     const serve = startHostHttp([`held: ${process.execPath} ${termCli} ${pidFile}`]);
@@ -435,8 +462,10 @@ describe('serve on the host: --call-timeout and abort paths clear their timers (
     serve.child.kill('SIGTERM');
     const { signal } = await serve.exited;
     const elapsed = Date.now() - started;
-    await held;
+    const reply = await held;
     assert.equal(signal, null, serve.stderr);
+    assert.equal(reply.status, 200, String(reply));
+    assert.match(await reply.text(), /cancelled/);
     assert.ok(!pidAlive(pid), `tool ${pid} survived shutdown`);
     assert.ok(elapsed < shutdownGraceMs - 500, `serve took ${elapsed} ms to exit`);
     const probe = probeOf(serve.stderr);
@@ -747,6 +776,35 @@ describe('serve in the kernel: --call-timeout and abort paths clear their timers
     assertNoCallTimer(probeOf(serve.stderr), longTimeoutMs, serve.stderr);
   });
 
+  it('http: SIGTERM closes an idle kept-alive connection at once, not when serve exits', async () => {
+    const pidFile = '/tmp/kernel-idle-stubborn.pid';
+    const serve = await spawnHttpServe([
+      `stubborn: mcpcat-test-hang ${pidFile}`,
+      'say: mcpcat-test-serve-cli echo {text}',
+    ]);
+    let exited = false;
+    serve.sp.exited.then(() => {
+      exited = true;
+    });
+    const clientRun = kernel.run(
+      ['mcpcat-test-http-call', serve.port, 'stubborn', pidFile, 'idle', '{}', 'say'],
+      { stdout: 'pipe', stderr: 'pipe' }
+    );
+    await waitUntil(() => kernelExists(`${pidFile}.ready`), 'the client to be ready');
+    serve.sp.signal('SIGTERM');
+    await waitUntil(
+      () => kernelExists(`${pidFile}.closed`),
+      'serve to close the idle connection',
+      1_000
+    );
+    assert.equal(exited, false, 'the idle connection stayed open until serve exited');
+    await serve.sp.exited;
+    assert.equal((await clientRun).status, 0);
+    const probe = probeOf(serve.stderr);
+    assertNoCallTimer(probe, longTimeoutMs, serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
   it('http: SIGTERM with a call in flight exits at once and leaves no kill-grace timer (#386)', async () => {
     const pidFile = '/tmp/kernel-http-shutdown.pid';
     const serve = await spawnHttpServe([`held: mcpcat-test-term ${pidFile}`]);
@@ -759,7 +817,12 @@ describe('serve in the kernel: --call-timeout and abort paths clear their timers
     serve.sp.signal('SIGTERM');
     await serve.sp.exited;
     const elapsed = Date.now() - started;
-    await held;
+    const reply = await held;
+    assert.match(
+      reply.stdout,
+      /^HTTP\/1\.1 200 [\s\S]*cancelled/,
+      'the in-flight call got no reply'
+    );
     await waitUntil(async () => !(await kernelAlive(pid)), `tool ${pid} to be gone`, 2_000);
     assert.ok(elapsed < shutdownGraceMs - 500, `serve took ${elapsed} ms to exit`);
     const probe = probeOf(serve.stderr);

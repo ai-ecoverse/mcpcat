@@ -92,12 +92,22 @@ function parseRequestLine(
   return { method, target, headers, headerEnd: endPos + 4 };
 }
 
+function keepsAlive(headers: Record<string, string>, stop: AbortSignal | undefined): boolean {
+  return (headers.connection ?? '').toLowerCase() !== 'close' && !stop?.aborted;
+}
+
 export async function handleConnection(
   readable: ReadableStream<Uint8Array>,
   writable: WritableStream<Uint8Array>,
-  handler: HttpHandler
+  handler: HttpHandler,
+  stop?: AbortSignal
 ): Promise<void> {
   const raw = readable.getReader();
+  let busy = false;
+  const halt = () => {
+    if (!busy) raw.cancel().catch(() => {});
+  };
+  stop?.addEventListener('abort', halt, { once: true });
   let ahead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
   const parked: ReadableStreamReadResult<Uint8Array>[] = [];
   const reader: ChunkReader = {
@@ -183,6 +193,7 @@ export async function handleConnection(
         body,
       };
 
+      busy = true;
       const disconnect = new AbortController();
       const live = { on: true };
       void watch(live, disconnect);
@@ -194,9 +205,9 @@ export async function handleConnection(
       }
       if (disconnect.signal.aborted || response.stream) break;
       await writeResponse(writer, response);
+      busy = false;
 
-      const connectionHeader = (parsed.headers.connection ?? '').toLowerCase();
-      if (connectionHeader === 'close') break;
+      if (!keepsAlive(parsed.headers, stop)) break;
 
       const consumed = bodyStart + contentLength;
       const remaining = bufLen - consumed;
@@ -211,6 +222,7 @@ export async function handleConnection(
       }
     }
   } finally {
+    stop?.removeEventListener('abort', halt);
     raw.releaseLock();
     try {
       await writer.close();
