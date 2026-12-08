@@ -7,6 +7,10 @@ function request(port, tool, args, id = 1) {
     method: 'tools/call',
     params: { name: tool, arguments: args },
   });
+  return post(port, body);
+}
+
+function post(port, body) {
   const head = [
     'POST /mcp HTTP/1.1',
     `host: 127.0.0.1:${port}`,
@@ -75,6 +79,28 @@ async function idle(ctx, port, tool, pidFile, warmTool) {
   return 0;
 }
 
+async function kept(ctx, port, marker) {
+  const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
+  await conn.writable
+    .getWriter()
+    .write(post(port, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })));
+  const reader = conn.readable.getReader();
+  const dec = new TextDecoder();
+  let received = '';
+  while (complete(received) < 1) {
+    const { done, value } = await reader.read();
+    if (done) return 1;
+    received += dec.decode(value, { stream: true });
+  }
+  await ctx.fs.writeFile(`${marker}.ready`, 'ready');
+  for (;;) {
+    const { done } = await reader.read();
+    if (done) break;
+  }
+  await ctx.fs.writeFile(`${marker}.closed`, 'closed');
+  return 0;
+}
+
 async function pipeline(ctx, port, tool, pidFile, args, secondTool) {
   const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
   const writer = conn.writable.getWriter();
@@ -111,6 +137,7 @@ export default async function main(ctx) {
   const args = argsJson ? JSON.parse(argsJson) : {};
   if (mode === 'pipeline') return pipeline(ctx, port, tool, pidFile, args, lateTool);
   if (mode === 'idle') return idle(ctx, port, tool, pidFile, lateTool);
+  if (mode === 'kept') return kept(ctx, port, pidFile);
   if (mode === 'late') {
     const idle = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
     const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });

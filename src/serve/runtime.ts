@@ -32,7 +32,7 @@ import { EventHub, eventsExtensions } from './event-hub.ts';
 import { handleEventsMessage } from './event-rpc.ts';
 import { type EventSpec, logLine, parseEventSpec } from './events.ts';
 import { compareVersions, HOLDER_READY_MS, type Holder, parseCliVersion } from './holder.ts';
-import { type HttpRequest, type HttpResponse, handleConnection } from './http.ts';
+import { type HttpHandler, type HttpRequest, type HttpResponse, handleConnection } from './http.ts';
 import { handleJsonRpc, type RpcTool, type ToolListing, type ToolRunResult } from './jsonrpc.ts';
 import {
   acknowledgedMessage,
@@ -646,13 +646,53 @@ async function killInflight(): Promise<void> {
   inflightProcs.clear();
 }
 
-async function endStreams(streams: Map<Promise<void>, { close(): void }>): Promise<void> {
+type OpenConnections = Map<Promise<void>, { close(): void }>;
+
+async function endStreams(streams: OpenConnections): Promise<void> {
   if (streams.size === 0) return;
   await within(Promise.all(streams.keys()), STREAM_GRACE_MS);
   for (const conn of streams.values()) {
     try {
       conn.close();
     } catch {}
+  }
+}
+
+async function acceptConnections(
+  listener: Listener,
+  handler: HttpHandler,
+  stop: AbortSignal,
+  open: OpenConnections,
+  streams?: OpenConnections
+): Promise<void> {
+  try {
+    for await (const conn of listener) {
+      if (stop.aborted) {
+        conn.close();
+        break;
+      }
+      const served: Promise<void> = handleConnection(
+        conn.readable,
+        conn.writable,
+        async (request, signal) => {
+          const response = await handler(request, signal);
+          if (response.stream) streams?.set(served, conn);
+          return response;
+        },
+        stop
+      )
+        .catch(() => {})
+        .finally(() => {
+          streams?.delete(served);
+          open.delete(served);
+          try {
+            conn.close();
+          } catch {}
+        });
+      open.set(served, conn);
+    }
+  } catch {
+    if (!stop.aborted) throw new Error('listener closed unexpectedly');
   }
 }
 
@@ -1924,11 +1964,14 @@ async function runWebMcpHttp(
   const listenUrl = address.url;
   let tokenFilePath: string | undefined;
   let shutdownRequested = false;
+  const stop = new AbortController();
+  const open: OpenConnections = new Map();
 
   const shutdown = () => {
     if (shutdownRequested) return;
     shutdownRequested = true;
     listener.close();
+    stop.abort();
     notifier?.close();
     if (tokenFilePath) {
       platform.fs.unlink?.(tokenFilePath).catch(() => {});
@@ -1974,25 +2017,8 @@ async function runWebMcpHttp(
       notifier,
     });
 
-  try {
-    for await (const connection of listener) {
-      if (shutdownRequested) break;
-      const conn = connection as {
-        readonly readable: ReadableStream<Uint8Array>;
-        readonly writable: WritableStream<Uint8Array>;
-        close(): void;
-      };
-      handleConnection(conn.readable, conn.writable, handler)
-        .catch(() => {})
-        .finally(() => {
-          try {
-            conn.close();
-          } catch {}
-        });
-    }
-  } catch {
-    if (!shutdownRequested) throw new Error('listener closed unexpectedly');
-  }
+  await acceptConnections(listener, handler, stop.signal, open);
+  await endStreams(open);
 
   return 0;
 }
@@ -2188,11 +2214,14 @@ async function runProxyHttp(
   let tokenFilePath: string | undefined;
   let shutdownRequested = false;
   let proxyDone: Promise<void> | undefined;
+  const stop = new AbortController();
+  const open: OpenConnections = new Map();
 
   const shutdown = () => {
     if (shutdownRequested) return;
     shutdownRequested = true;
     listener.close();
+    stop.abort();
     proxyDone = proxy.shutdown();
     if (tokenFilePath) {
       platform.fs.unlink?.(tokenFilePath).catch(() => {});
@@ -2235,27 +2264,8 @@ async function runProxyHttp(
       resolvedBearer
     );
 
-  try {
-    for await (const connection of listener) {
-      if (shutdownRequested) break;
-      const conn = connection as {
-        readonly readable: ReadableStream<Uint8Array>;
-        readonly writable: WritableStream<Uint8Array>;
-        close(): void;
-      };
-      handleConnection(conn.readable, conn.writable, handler)
-        .catch(() => {})
-        .finally(() => {
-          try {
-            conn.close();
-          } catch {}
-        });
-    }
-  } catch {
-    if (!shutdownRequested) throw new Error('listener closed unexpectedly');
-  }
-
-  await proxyDone;
+  await acceptConnections(listener, handler, stop.signal, open);
+  await Promise.all([proxyDone, endStreams(open)]);
   return 0;
 }
 
@@ -2499,8 +2509,8 @@ async function runHttpServer(
   let inflightDone: Promise<void> | undefined;
   const stopCalls = new AbortController();
   const activeCalls = new Set<Promise<HttpResponse>>();
-  const streams = new Map<Promise<void>, { close(): void }>();
-  const open = new Map<Promise<void>, { close(): void }>();
+  const streams: OpenConnections = new Map();
+  const open: OpenConnections = new Map();
 
   const shutdown = (sig: keyof typeof SIGNAL_EXIT) => {
     if (shutdownRequested) return;
@@ -2563,40 +2573,7 @@ async function runHttpServer(
     return pending;
   };
 
-  try {
-    for await (const connection of listener) {
-      const conn = connection as {
-        readonly readable: ReadableStream<Uint8Array>;
-        readonly writable: WritableStream<Uint8Array>;
-        close(): void;
-      };
-      if (shutdownRequested) {
-        conn.close();
-        break;
-      }
-      const served: Promise<void> = handleConnection(
-        conn.readable,
-        conn.writable,
-        async (request, signal) => {
-          const response = await handler(request, signal);
-          if (response.stream) streams.set(served, conn);
-          return response;
-        },
-        stopCalls.signal
-      )
-        .catch(() => {})
-        .finally(() => {
-          streams.delete(served);
-          open.delete(served);
-          try {
-            conn.close();
-          } catch {}
-        });
-      open.set(served, conn);
-    }
-  } catch {
-    if (!shutdownRequested) throw new Error('listener closed unexpectedly');
-  }
+  await acceptConnections(listener, handler, stopCalls.signal, open, streams);
 
   if (inflightDone !== undefined) {
     try {
