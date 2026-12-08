@@ -1,7 +1,7 @@
 import './helpers/isolate.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,6 +21,9 @@ const hangCli = join(fixturesDir, 'serve-hang-cli.mjs');
 const slowDiscoveryCli = join(fixturesDir, 'serve-slow-discovery-cli.mjs');
 const termCli = join(fixturesDir, 'serve-term-cli.mjs');
 const stdinCli = join(fixturesDir, 'serve-stdin-cli.mjs');
+const fakePwcli = join(fixturesDir, 'fake-playwright-cli.sh');
+const stubbornWrapper = join(fixturesDir, 'stubborn-wrapper.sh');
+const legacyServer = join(fixturesDir, 'server-stdio-legacy.mjs');
 const bigStdin = 'x'.repeat(4 << 20);
 const longTimeout = 30;
 const longTimeoutMs = longTimeout * 1000;
@@ -40,6 +43,8 @@ const call = (id, name, args = {}) => ({
   method: 'tools/call',
   params: { name, arguments: args },
 });
+
+const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
 
 function probeOf(stderr) {
   const line = stderr
@@ -102,7 +107,7 @@ function assertNoCallTimer(probe, ms, stderr) {
 }
 
 function startHostHttp(tools, clis = []) {
-  const serve = startHost([
+  return startHostServe([
     'serve',
     '--http',
     '0',
@@ -112,6 +117,10 @@ function startHostHttp(tools, clis = []) {
     ...tools.flatMap((t) => ['--tool', t]),
     ...clis,
   ]);
+}
+
+function startHostServe(args, env) {
+  const serve = startHost(args, env);
   serve.url = waitUntil(
     () => /listening on (http:\/\/\S+)/.exec(serve.stderr)?.[1],
     'serve to listen'
@@ -452,6 +461,76 @@ describe('serve on the host: --call-timeout and abort paths clear their timers (
     assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
   });
 
+  it('webmcp: SIGTERM closes an idle kept-alive connection at once and lets a busy one reply', async () => {
+    const dialogDir = mkdtempSync(join(home, 'webmcp-busy-'));
+    const open = join(dialogDir, 'open');
+    const serve = startHostServe(
+      [
+        'serve',
+        '--webmcp',
+        '--tab',
+        'TAB1',
+        '--http',
+        '0',
+        '--no-auth',
+        '--playwright-cli',
+        fakePwcli,
+      ],
+      {
+        FAKE_PWCLI_DIALOG_DIR: dialogDir,
+        FAKE_PWCLI_CALL_DIALOG: 'confirm',
+        SLICC_CDP_URL: undefined,
+      }
+    );
+    const url = await serve.url;
+    const idle = await openSocket(url);
+    idle.write(rawRequest(url, list));
+    await waitUntil(() => /get_price/.test(idle.received), 'the kept-alive socket to be served');
+    const closed = new Promise((resolve) => idle.on('close', () => resolve(Date.now())));
+    const busy = await openSocket(url);
+    const ended = new Promise((resolve) => busy.on('close', resolve));
+    busy.write(rawRequest(url, call(2, 'get_price', { productId: 'a' })));
+    await waitUntil(() => existsSync(open), 'the busy call to start');
+    const started = Date.now();
+    serve.child.kill('SIGTERM');
+    const closedAfter = (await closed) - started;
+    const running = serve.child.exitCode === null && serve.child.signalCode === null;
+    writeFileSync(join(dialogDir, 'answer'), 'dismissed');
+    rmSync(open);
+    await ended;
+    await serve.exited;
+    assert.ok(closedAfter < 1_000, `the idle connection stayed open ${closedAfter} ms`);
+    assert.ok(running, 'the idle connection stayed open until serve exited');
+    assert.match(busy.received, /^HTTP\/1\.1 200 [\s\S]*after the dialog was dismissed/);
+    const probe = probeOf(serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
+  it('proxy: SIGTERM closes an idle kept-alive connection at once, not when the upstream is gone', async () => {
+    const serve = startHostServe([
+      'serve',
+      '--proxy',
+      `stdio:${stubbornWrapper} ${process.execPath} ${legacyServer}`,
+      '--http',
+      '0',
+      '--no-auth',
+    ]);
+    const url = await serve.url;
+    const idle = await openSocket(url);
+    idle.write(rawRequest(url, list));
+    await waitUntil(() => /echo/.test(idle.received), 'the kept-alive socket to be served');
+    const closed = new Promise((resolve) => idle.on('close', () => resolve(Date.now())));
+    const started = Date.now();
+    serve.child.kill('SIGTERM');
+    const closedAfter = (await closed) - started;
+    await serve.exited;
+    const exitedAfter = Date.now() - started;
+    assert.ok(closedAfter < 1_000, `the idle connection stayed open ${closedAfter} ms`);
+    assert.ok(exitedAfter >= shutdownGraceMs, `serve exited after ${exitedAfter} ms`);
+    const probe = probeOf(serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
   it('http: SIGTERM with a call in flight exits at once and leaves no kill-grace timer (#386)', async () => {
     const pidFile = join(home, 'http-shutdown.pid');
     const serve = startHostHttp([`held: ${process.execPath} ${termCli} ${pidFile}`]);
@@ -529,6 +608,9 @@ const kernelCommands = [
   ['mcpcat-test-term', 'kernel-term-cli.mjs'],
   ['mcpcat-test-http-call', 'kernel-http-call-client.mjs'],
   ['mcpcat-test-stdin', 'kernel-stdin-cli.mjs'],
+  ['mcpcat-test-pwcli', 'kernel-fake-playwright-cli.mjs'],
+  ['mcpcat-test-stdio', 'kernel-stdio-server.mjs'],
+  ['mcpcat-test-wrap', 'kernel-stdio-wrapper.mjs'],
 ];
 
 describe('serve in the kernel: --call-timeout and abort paths clear their timers (#381)', {
@@ -615,27 +697,27 @@ describe('serve in the kernel: --call-timeout and abort paths clear their timers
   });
 
   async function spawnHttpServe(tools, clis = []) {
+    return spawnKernelServe([
+      '--http',
+      '0',
+      '--no-auth',
+      '--call-timeout',
+      String(longTimeout),
+      ...tools.flatMap((t) => ['--tool', t]),
+      ...clis,
+    ]);
+  }
+
+  async function spawnKernelServe(args, env) {
     const out = { stderr: '' };
-    out.sp = await client.spawn(
-      [
-        'mcpcat',
-        'serve',
-        '--http',
-        '0',
-        '--no-auth',
-        '--call-timeout',
-        String(longTimeout),
-        ...tools.flatMap((t) => ['--tool', t]),
-        ...clis,
-      ],
-      {
-        stdin: 'pipe',
-        onStdout() {},
-        onStderr(chunk) {
-          out.stderr += new TextDecoder().decode(chunk);
-        },
-      }
-    );
+    out.sp = await client.spawn(['mcpcat', 'serve', ...args], {
+      stdin: 'pipe',
+      ...(env && { env }),
+      onStdout() {},
+      onStderr(chunk) {
+        out.stderr += new TextDecoder().decode(chunk);
+      },
+    });
     out.port = await waitUntil(
       () => /listening on http:\/\/(\d+)\.kernel\.localhost/.exec(out.stderr)?.[1],
       'serve to listen'
@@ -802,6 +884,82 @@ describe('serve in the kernel: --call-timeout and abort paths clear their timers
     assert.equal((await clientRun).status, 0);
     const probe = probeOf(serve.stderr);
     assertNoCallTimer(probe, longTimeoutMs, serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
+  it('webmcp: SIGTERM closes an idle kept-alive connection at once and lets a busy one reply', async () => {
+    const marker = '/tmp/kernel-webmcp-idle';
+    const gate = '/tmp/kernel-webmcp-gate';
+    const serve = await spawnKernelServe(
+      [
+        '--webmcp',
+        '--tab',
+        'TAB1',
+        '--http',
+        '0',
+        '--no-auth',
+        '--playwright-cli',
+        'mcpcat-test-pwcli',
+      ],
+      { FAKE_PWCLI_CALL_GATE: gate }
+    );
+    let exited = false;
+    serve.sp.exited.then(() => {
+      exited = true;
+    });
+    const idle = kernel.run(['mcpcat-test-http-call', serve.port, '', marker, 'kept'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    await waitUntil(() => kernelExists(`${marker}.ready`), 'the kept-alive socket to be served');
+    const busy = kernel.run(
+      ['mcpcat-test-http-call', serve.port, 'get_price', `${gate}.started`, 'hold'],
+      { stdout: 'pipe', stderr: 'pipe' }
+    );
+    await waitUntil(() => kernelExists(`${gate}.started`), 'the busy call to start');
+    serve.sp.signal('SIGTERM');
+    await waitUntil(
+      () => kernelExists(`${marker}.closed`),
+      'serve to close the idle connection',
+      1_000
+    );
+    assert.equal(exited, false, 'the idle connection stayed open until serve exited');
+    await kernel.writeFile(gate, 'go');
+    assert.match((await busy).stdout, /^HTTP\/1\.1 200 [\s\S]*gated result/);
+    await serve.sp.exited;
+    assert.equal((await idle).status, 0);
+    const probe = probeOf(serve.stderr);
+    assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
+  });
+
+  it('proxy: SIGTERM closes an idle kept-alive connection at once, not when the upstream is gone', async () => {
+    const marker = '/tmp/kernel-proxy-idle';
+    const serve = await spawnKernelServe([
+      '--proxy',
+      'stdio:mcpcat-test-wrap mcpcat-test-stdio',
+      '--http',
+      '0',
+      '--no-auth',
+    ]);
+    let exited = false;
+    serve.sp.exited.then(() => {
+      exited = true;
+    });
+    const idle = kernel.run(['mcpcat-test-http-call', serve.port, '', marker, 'kept'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    await waitUntil(() => kernelExists(`${marker}.ready`), 'the kept-alive socket to be served');
+    serve.sp.signal('SIGTERM');
+    await waitUntil(
+      () => kernelExists(`${marker}.closed`),
+      'serve to close the idle connection',
+      1_000
+    );
+    assert.equal(exited, false, 'the idle connection stayed open until serve exited');
+    await serve.sp.exited;
+    assert.equal((await idle).status, 0);
+    const probe = probeOf(serve.stderr);
     assert.equal(probe.abortListeners, 0, `abort listeners left behind: ${serve.stderr}`);
   });
 

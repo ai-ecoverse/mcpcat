@@ -46,6 +46,14 @@ export default async function main(ctx) {
     return 0;
   }
   if (args.includes('eval-file')) {
+    const gate = ctx.env.FAKE_PWCLI_CALL_GATE;
+    if (gate) {
+      ctx.signals.on('SIGTERM', () => {});
+      await ctx.fs.writeFile(`${gate}.started`, 'started');
+      while (!(await ctx.fs.exists(gate))) await new Promise((r) => setTimeout(r, 20));
+      await out(JSON.stringify({ __webmcp_result: 'gated result' }));
+      return 0;
+    }
     if (ctx.env.FAKE_PWCLI_DIALOG_URL)
       await ctx.fetch(ctx.env.FAKE_PWCLI_DIALOG_URL).then((r) => r.text());
     await new Promise(() => {});
