@@ -27,9 +27,12 @@ async function until(ctx, file) {
 
 async function drain(conn) {
   const reader = conn.readable.getReader();
+  const dec = new TextDecoder();
+  let received = '';
   for (;;) {
-    const { done } = await reader.read();
-    if (done) return;
+    const { done, value } = await reader.read();
+    if (done) return received;
+    received += dec.decode(value, { stream: true });
   }
 }
 
@@ -47,6 +50,30 @@ function complete(text) {
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function idle(ctx, port, tool, pidFile, warmTool) {
+  const kept = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
+  await kept.writable.getWriter().write(request(port, warmTool, { text: 'warm' }));
+  const reader = kept.readable.getReader();
+  const dec = new TextDecoder();
+  let received = '';
+  while (complete(received) < 1) {
+    const { done, value } = await reader.read();
+    if (done) return 1;
+    received += dec.decode(value, { stream: true });
+  }
+  const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
+  await conn.writable.getWriter().write(request(port, tool, {}, 2));
+  await until(ctx, pidFile);
+  await ctx.fs.writeFile(`${pidFile}.ready`, 'ready');
+  for (;;) {
+    const { done } = await reader.read();
+    if (done) break;
+  }
+  await ctx.fs.writeFile(`${pidFile}.closed`, 'closed');
+  await drain(conn);
+  return 0;
+}
 
 async function pipeline(ctx, port, tool, pidFile, args, secondTool) {
   const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
@@ -83,6 +110,7 @@ export default async function main(ctx) {
   const [, port, tool, pidFile, mode, argsJson, lateTool, goFile] = ctx.argv;
   const args = argsJson ? JSON.parse(argsJson) : {};
   if (mode === 'pipeline') return pipeline(ctx, port, tool, pidFile, args, lateTool);
+  if (mode === 'idle') return idle(ctx, port, tool, pidFile, lateTool);
   if (mode === 'late') {
     const idle = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
     const conn = await ctx.net.connect({ host: '127.0.0.1', port: Number(port) });
@@ -99,7 +127,7 @@ export default async function main(ctx) {
   await writer.write(request(port, tool, args));
   await until(ctx, pidFile);
   if (mode === 'hold') {
-    await drain(conn);
+    await ctx.write(1, enc.encode(await drain(conn)));
     return 0;
   }
   if (mode === 'extra') await writer.write(enc.encode('POST /mcp HTTP/1.1\r\n'));
