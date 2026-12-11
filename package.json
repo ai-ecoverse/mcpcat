@@ -65,7 +65,7 @@
     "trust:dry": "npx fledgling sync --dry-run -y --skip-publish"
   },
   "devDependencies": {
-    "@ai-ecoverse/slicc-cdp": "2.15.14",
+    "@ai-ecoverse/slicc-cdp": "2.16.0",
     "@ai-ecoverse/slicc-kernel": "1.204.4",
     "@ai-ecoverse/slicc-shared-web": "3.12.0",
     "@ai-ecoverse/slicc-vault": "1.32.2",
