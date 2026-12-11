@@ -90,8 +90,18 @@ await esbuild.build({
   },
 });
 
+await esbuild.build({
+  entryPoints: [join(root, 'src/annotations.ts')],
+  outfile: join(dist, 'annotations.mjs'),
+  bundle: true,
+  format: 'esm',
+  platform: 'neutral',
+  target: ['es2024'],
+  logLevel: 'info',
+});
+
 console.log(
-  'built dist/host/mcpcat.mjs, dist/host/codemode-worker.mjs, dist/kernel/mcpcat.mjs, and dist/quickjs.wasm'
+  'built dist/host/mcpcat.mjs, dist/host/codemode-worker.mjs, dist/kernel/mcpcat.mjs, dist/annotations.mjs, and dist/quickjs.wasm'
 );
 
 await import('./notices.mjs');

@@ -2,14 +2,15 @@ import type { Platform } from '../platform/types.ts';
 import { annotationApi } from './annotations-api.ts';
 import { annotationEditor } from './annotations-editor.ts';
 import { createBatchRunner } from './annotations-exec.ts';
+import { acceptAnnotation } from './annotations-schema.ts';
 import { type AttachEvent, type Attachment, type AttachScope, startAttachment } from './attach.ts';
 import type { JsonObjectSchema } from './catalog.ts';
 import { HOLDER_STOP_GRACE_MS } from './holder.ts';
 import type { RpcTool, ToolListing, ToolRunResult } from './jsonrpc.ts';
 import { runProcess, wrapUntrusted } from './webmcp.ts';
 
+export { ANNOTATION_BYTES, ANNOTATION_KEYS, acceptAnnotation } from './annotations-schema.ts';
 export const ANNOTATION_LIMIT = 200;
-export const ANNOTATION_BYTES = 65_536;
 export const RESPONSE_BUDGET = 1_000_000;
 export const WAIT_DEFAULT_S = 300;
 export const WAIT_MAX_S = 3600;
@@ -22,6 +23,7 @@ export interface AnnotationsOptions {
   maxOutput: number;
   frames?: string[];
   exec?: string[];
+  execEnv?: Record<string, string>;
   report(line: string): Promise<void> | void;
 }
 
@@ -43,20 +45,6 @@ interface Doc extends Place {
   loaderId?: string;
   active: boolean;
 }
-
-export const ANNOTATION_KEYS = [
-  'id',
-  'kind',
-  'url',
-  'title',
-  'target',
-  'text',
-  'metadata',
-  'comment',
-  'controlsHeading',
-  'controls',
-  'createdAt',
-] as const;
 
 const LABEL = 'mcpcat serve --annotations';
 
@@ -158,18 +146,6 @@ function argsObject(args: unknown): Record<string, unknown> {
   return args && typeof args === 'object' && !Array.isArray(args)
     ? (args as Record<string, unknown>)
     : {};
-}
-
-export function acceptAnnotation(payload: unknown): Record<string, unknown> | undefined {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
-  if (typeof record.id !== 'string' || record.id.length === 0 || record.id.length > 64)
-    return undefined;
-  if (!['element', 'page', 'text', 'virtual'].includes(String(record.kind))) return undefined;
-  if (new TextEncoder().encode(JSON.stringify(record)).length > ANNOTATION_BYTES) return undefined;
-  const kept: Record<string, unknown> = {};
-  for (const key of ANNOTATION_KEYS) if (key in record) kept[key] = record[key];
-  return kept;
 }
 
 export function admitted(event: AttachEvent, frames: string[] | undefined): boolean {
@@ -498,6 +474,7 @@ export function createAnnotationsHandler(platform: Platform, options: Annotation
   const runner = options.exec?.length
     ? createBatchRunner(platform, {
         argv: options.exec,
+        env: options.execEnv ?? {},
         timeoutMs: options.callTimeoutMs,
         label: `${LABEL} --annotations-exec`,
         report: options.report,

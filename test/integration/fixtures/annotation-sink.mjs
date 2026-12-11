@@ -8,6 +8,7 @@ appendFileSync(
     id: process.env.MCPCAT_EVENT_ID,
     name: process.env.MCPCAT_EVENT_NAME,
     input,
+    env: Object.keys(process.env).sort(),
   })}\n`
 );
 if (process.env.ANNOTATION_SINK_STDERR) process.stderr.write(process.env.ANNOTATION_SINK_STDERR);

@@ -119,6 +119,34 @@ describe('annotations in Chrome', () => {
     });
   });
 
+  it('runs the ./annotations bundle from toString alone, as the extension injects it', async (t) => {
+    const bundle = await import(pathToFileURL(join(root, 'dist/annotations.mjs')).href);
+    const page = await chrome.page(t);
+    await page.goto('/frames.html');
+    await page.until(() => document.title === 'ready');
+    const seen = await page.evaluate(
+      async (api, editor) => {
+        const child = document.getElementById('inner').contentWindow;
+        const sent = [];
+        child.__send = (m) => sent.push(m);
+        child.eval(`(${api})('slicc-annotations-test');`);
+        child.eval(`(${editor})('slicc-annotations-test', (m) => window.__send(m));`);
+        const accepted = child.document.oai.annotation.request(
+          child.document.getElementById('target'),
+          { initialComment: 'from the bundle' }
+        ).accepted;
+        return {
+          accepted,
+          editor: Boolean(child.document.querySelector('mcpcat-annotations')),
+          sent: sent.map((m) => m.type),
+        };
+      },
+      bundle.annotationApi.toString(),
+      bundle.annotationEditor.toString()
+    );
+    assert.deepEqual(seen, { accepted: true, editor: true, sent: ['ready'] });
+  });
+
   it('holds a request the page makes before the editor attaches', async (t) => {
     const { page, sent } = await open(t, '/?startup');
     assert.deepEqual(await page.evaluate(() => window.early), { accepted: true });

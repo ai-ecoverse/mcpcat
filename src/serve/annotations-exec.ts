@@ -6,9 +6,57 @@ const ERROR_TAIL = 2000;
 
 export interface BatchRunnerOptions {
   argv: string[];
+  env: Record<string, string>;
   timeoutMs: number;
   label: string;
   report(line: string): Promise<void> | void;
+}
+
+const DOUBLE_ESCAPES = new Set(['$', '`', '"', '\\', '\n']);
+const BLANK = new Set([' ', '\t', '\n']);
+
+interface Split {
+  words: string[];
+  word: string;
+  started: boolean;
+  quote?: "'" | '"';
+}
+
+function quoted(state: Split, input: string, i: number): number {
+  const c = input[i]!;
+  if (c === state.quote) state.quote = undefined;
+  else if (state.quote === '"' && c === '\\' && DOUBLE_ESCAPES.has(input[i + 1] ?? ''))
+    state.word += input[++i];
+  else state.word += c;
+  return i;
+}
+
+function bare(state: Split, input: string, i: number): number | undefined {
+  const c = input[i]!;
+  if (BLANK.has(c)) {
+    if (state.started) state.words.push(state.word);
+    state.word = '';
+    state.started = false;
+    return i;
+  }
+  state.started = true;
+  if (c === "'" || c === '"') state.quote = c;
+  else if (c !== '\\') state.word += c;
+  else if (i + 1 >= input.length) return undefined;
+  else state.word += input[++i];
+  return i;
+}
+
+export function splitCommand(input: string): string[] | undefined {
+  const state: Split = { words: [], word: '', started: false };
+  for (let i = 0; i < input.length; i++) {
+    const next = state.quote ? quoted(state, input, i) : bare(state, input, i);
+    if (next === undefined) return undefined;
+    i = next;
+  }
+  if (state.quote) return undefined;
+  if (state.started) state.words.push(state.word);
+  return state.words;
 }
 
 export interface Batch {
@@ -53,9 +101,7 @@ export function createBatchRunner(platform: Platform, options: BatchRunnerOption
   };
 
   const spawnFor = async (batch: Batch): Promise<SpawnResult | string> => {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(platform.env))
-      if (value !== undefined) env[key] = value;
+    const env: Record<string, string> = { ...options.env };
     env.MCPCAT_EVENT_ID = batch.eventId;
     env.MCPCAT_EVENT_NAME = BATCH_EVENT;
     try {

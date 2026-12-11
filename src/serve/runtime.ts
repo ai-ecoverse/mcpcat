@@ -12,6 +12,7 @@ import { stateDir } from '../config/paths.ts';
 import type { Listener, Platform, SpawnResult } from '../platform/types.ts';
 import { sanitizeTerminal } from '../render/sanitize.ts';
 import { createAnnotationsHandler } from './annotations.ts';
+import { splitCommand } from './annotations-exec.ts';
 import { type AttachScope, EVAL_ATTACH_MIN_VERSION, FRAMES_MIN_VERSION } from './attach.ts';
 import {
   argvForCommand,
@@ -1742,8 +1743,10 @@ export function annotationOptionsError(options: ServeOptions): string | undefine
     const problem = originError('--annotations-frame', origin);
     if (problem) return problem;
   }
-  if (options.annotationExec !== undefined && splitShellStyle(options.annotationExec).length === 0)
-    return '--annotations-exec needs a command';
+  if (options.annotationExec === undefined) return undefined;
+  const argv = splitCommand(options.annotationExec);
+  if (!argv) return '--annotations-exec has an unclosed quote or a trailing backslash';
+  if (argv.length === 0 || !argv[0]) return '--annotations-exec needs a command';
   return undefined;
 }
 
@@ -1797,8 +1800,8 @@ async function runAnnotationsServe(
     callTimeoutMs: options.callTimeout,
     maxOutput: options.maxOutput,
     frames: options.annotationFrames,
-    exec:
-      options.annotationExec === undefined ? undefined : splitShellStyle(options.annotationExec),
+    exec: options.annotationExec === undefined ? undefined : splitCommand(options.annotationExec),
+    execEnv: buildChildEnv(platform, options.envAllow),
     report: (line) => platform.write(2, line),
   });
   try {

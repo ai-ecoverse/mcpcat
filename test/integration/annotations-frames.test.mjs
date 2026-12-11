@@ -44,6 +44,11 @@ const frameReady = (frameId, origin, loaderId = `${frameId}-L`) =>
 const frameMessage = (frameId, origin, payload, loaderId = `${frameId}-L`) =>
   child({ event: 'message', frameId, loaderId, origin, payload });
 
+const SINK_ENV = ['LOG', 'EXIT', 'STDERR', 'HANG'].flatMap((k) => [
+  '--env',
+  `ANNOTATION_SINK_${k}`,
+]);
+
 const execArgs = (exit = 0, extra = {}) => ({
   ANNOTATION_SINK_LOG: extra.log,
   ANNOTATION_SINK_EXIT: String(exit),
@@ -260,6 +265,26 @@ describe('serve --annotations-exec', () => {
     assert.match(r.stderr, /--annotations-exec needs a command/);
   });
 
+  for (const bad of ["agent 'send", 'agent "send', 'agent \\'])
+    it(`refuses ${bad}`, async () => {
+      const dir = h.scratch();
+      const r = await h.run(
+        [
+          '--experimental',
+          'annotations',
+          'serve',
+          '--annotations',
+          '--annotations-exec',
+          bad,
+          '--playwright-cli',
+          fake,
+        ],
+        h.env(dir)
+      );
+      assert.equal(r.status, 2);
+      assert.match(r.stderr, /--annotations-exec has an unclosed quote or a trailing backslash/);
+    });
+
   it('runs the command once per sent batch, without a shell, with the batch on stdin', async () => {
     const dir = h.scratch();
     const log = join(dir, 'sink.jsonl');
@@ -276,16 +301,25 @@ describe('serve --annotations-exec', () => {
         '--tab',
         'TAB1',
         '--annotations-exec',
-        `node ${JSON.stringify(sink)} 'a;b' "$HOME" $(id) '|' x\\ y`,
+        `node ${JSON.stringify(sink)} 'a;b' "$HOME" $(id) '|' x\\ y "" "\\d+" "\\"q\\""`,
+        ...SINK_ENV,
       ],
-      execArgs(0, { log, env: { FAKE_ATTACH_MESSAGES: JSON.stringify(messages) } })
+      execArgs(0, {
+        log,
+        env: { FAKE_ATTACH_MESSAGES: JSON.stringify(messages), MCP_REVIEW_TOKEN: 'secret-value' },
+      })
     );
     const runs = await until(() => {
       const lines = h.readLines(log);
       return lines.length >= 2 ? lines : undefined;
     });
     assert.equal(runs.length, 2);
-    for (const r of runs) assert.deepEqual(r.argv, ['a;b', '$HOME', '$(id)', '|', 'x y']);
+    for (const r of runs) {
+      assert.deepEqual(r.argv, ['a;b', '$HOME', '$(id)', '|', 'x y', '', '\\d+', '"q"']);
+      assert.ok(!r.env.includes('MCP_REVIEW_TOKEN'), 'an unlisted credential is not passed');
+      assert.ok(!r.env.includes('FAKE_ATTACH_MESSAGES'));
+      assert.ok(r.env.includes('PATH'));
+    }
     const batches = runs.map((r) => {
       assert.ok(r.input.endsWith('}\n'));
       assert.equal(r.input.trim().split('\n').length, 1);
@@ -330,7 +364,7 @@ describe('serve --annotations-exec', () => {
     ];
     const s = await h.serve(
       dir,
-      ['--tab', 'TAB1', '--annotations-exec', `node ${sink}`],
+      ['--tab', 'TAB1', '--annotations-exec', `node ${sink}`, ...SINK_ENV],
       execArgs(3, {
         log,
         env: {
@@ -374,7 +408,7 @@ describe('serve --annotations-exec', () => {
 
     const slow = await h.serve(
       dir,
-      ['--tab', 'TAB1', '--call-timeout', '1', '--annotations-exec', `node ${sink}`],
+      ['--tab', 'TAB1', '--call-timeout', '1', '--annotations-exec', `node ${sink}`, ...SINK_ENV],
       execArgs(0, {
         log,
         env: { FAKE_ATTACH_MESSAGES: JSON.stringify(messages), ANNOTATION_SINK_HANG: '1' },
@@ -394,7 +428,15 @@ describe('serve --annotations-exec', () => {
     const log = join(dir, 'sink.jsonl');
     const s = await h.serve(
       dir,
-      ['--tab', 'TAB1', '--annotations-frame', ORIGIN, '--annotations-exec', `node ${sink}`],
+      [
+        '--tab',
+        'TAB1',
+        '--annotations-frame',
+        ORIGIN,
+        '--annotations-exec',
+        `node ${sink}`,
+        ...SINK_ENV,
+      ],
       execArgs(0, {
         log,
         env: {

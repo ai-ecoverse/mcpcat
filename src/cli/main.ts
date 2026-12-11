@@ -355,8 +355,8 @@ Annotations (--experimental annotations; can change in any minor release):
                              --frames, needs playwright-cli 1.54.0+)
   --annotations-exec '<cmd>' Run cmd (split like a shell, no shell) once per batch the
                              user sends, with the batch on stdin as one EventOccurrence
-                             JSON line; exit 0 removes it, any failure keeps it for
-                             annotations_wait
+                             JSON line and the --env environment; exit 0 removes it,
+                             any failure keeps it for annotations_wait
   --cdp <url>, --playwright-cli <path>  As for --webmcp
 
 Events (--experimental events; can change in any minor release):
