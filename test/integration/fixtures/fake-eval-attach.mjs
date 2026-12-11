@@ -54,6 +54,9 @@ if (command === 'eval-attach') {
   });
   if (world === 'main' && process.env.FAKE_ATTACH_LATE)
     out({ event: 'refused', attachmentId, tab, reason: 'late' });
+  if (world === 'main')
+    for (const extra of JSON.parse(process.env.FAKE_ATTACH_MAIN_EVENTS ?? '[]'))
+      out({ attachmentId, ...extra });
   if (world === 'isolated') {
     const messages = JSON.parse(
       process.env.FAKE_ATTACH_MESSAGES_FILE

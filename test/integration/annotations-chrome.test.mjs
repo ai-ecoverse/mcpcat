@@ -10,6 +10,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const WORLD = 'mcpcat-annotations-test';
 let chrome;
 let scripts;
+let framed;
 let warmed;
 
 async function setup() {
@@ -19,6 +20,7 @@ async function setup() {
     roots: [['/', join(root, 'test/integration/fixtures/annotations-page/')]],
     coverage: [],
   });
+  framed = mod.pageScripts('mcpcat-annotations-chrome', [new URL(chrome.url).origin]);
   warmed = await warmUp(chrome, {
     filePath: fileURLToPath(import.meta.url),
     name: 'warms up keyboard input on a first page',
@@ -73,6 +75,76 @@ describe('annotations in Chrome', () => {
     assert.equal(saved?.annotation.comment, 'PRIVATE secret');
     await page.type('x');
     assert.ok((await page.evaluate(() => window.seen)).includes('keydown:x'));
+  });
+
+  it('installs the frame-gated scripts only in child frames of the listed origin', async (t) => {
+    const page = await chrome.page(t);
+    await page.goto('/frames.html');
+    await page.until(() => document.title === 'ready');
+    const seen = await page.evaluate(
+      async (api, editor) => {
+        const sent = [];
+        const run = (win) => {
+          win.eval(api);
+          new win.Function('send', editor)((m) => sent.push({ ...m, from: win.location.pathname }));
+        };
+        run(window);
+        const child = document.getElementById('inner').contentWindow;
+        run(child);
+        const opaque = new Promise((resolve) =>
+          addEventListener('message', (event) => {
+            if (event.data && 'after' in event.data) resolve(event.data.after);
+          })
+        );
+        document.getElementById('opaque').contentWindow.postMessage({ api }, '*');
+        return {
+          top: Boolean(document.oai),
+          topEditor: Boolean(document.querySelector('mcpcat-annotations')),
+          child: Boolean(child.document.oai?.annotation),
+          editor: Boolean(child.document.querySelector('mcpcat-annotations')),
+          opaque: await opaque,
+          sent: sent.map((m) => [m.type, m.from]),
+        };
+      },
+      framed.api,
+      framed.editor
+    );
+    assert.deepEqual(seen, {
+      top: false,
+      topEditor: false,
+      child: true,
+      editor: true,
+      opaque: false,
+      sent: [['ready', '/frame-child.html']],
+    });
+  });
+
+  it('runs the ./annotations bundle from toString alone, as the extension injects it', async (t) => {
+    const bundle = await import(pathToFileURL(join(root, 'dist/annotations.mjs')).href);
+    const page = await chrome.page(t);
+    await page.goto('/frames.html');
+    await page.until(() => document.title === 'ready');
+    const seen = await page.evaluate(
+      async (api, editor) => {
+        const child = document.getElementById('inner').contentWindow;
+        const sent = [];
+        child.__send = (m) => sent.push(m);
+        child.eval(`(${api})('slicc-annotations-test');`);
+        child.eval(`(${editor})('slicc-annotations-test', (m) => window.__send(m));`);
+        const accepted = child.document.oai.annotation.request(
+          child.document.getElementById('target'),
+          { initialComment: 'from the bundle' }
+        ).accepted;
+        return {
+          accepted,
+          editor: Boolean(child.document.querySelector('mcpcat-annotations')),
+          sent: sent.map((m) => m.type),
+        };
+      },
+      bundle.annotationApi.toString(),
+      bundle.annotationEditor.toString()
+    );
+    assert.deepEqual(seen, { accepted: true, editor: true, sent: ['ready'] });
   });
 
   it('holds a request the page makes before the editor attaches', async (t) => {

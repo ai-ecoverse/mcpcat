@@ -45,7 +45,16 @@ export default async function main(ctx) {
       tab: 'TAB1',
       payload: { type: 'annotation', annotation },
     });
+    if (ctx.env.FAKE_ATTACH_SUBMIT)
+      lines.splice(1, 0, {
+        event: 'message',
+        attachmentId,
+        tab: 'TAB1',
+        payload: { type: 'submit', ids: ['k1'] },
+      });
   }
+  if (ctx.env.FAKE_ATTACH_ARGV)
+    await ctx.fs.writeFile(`/tmp/attach-${world}.json`, enc.encode(JSON.stringify(args)));
   await ctx.write(1, enc.encode(lines.map((l) => `${JSON.stringify(l)}\n`).join('')));
   const reader = ctx.stdin.getReader();
   for (;;) {

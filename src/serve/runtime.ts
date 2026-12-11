@@ -12,7 +12,8 @@ import { stateDir } from '../config/paths.ts';
 import type { Listener, Platform, SpawnResult } from '../platform/types.ts';
 import { sanitizeTerminal } from '../render/sanitize.ts';
 import { createAnnotationsHandler } from './annotations.ts';
-import { type AttachScope, EVAL_ATTACH_MIN_VERSION } from './attach.ts';
+import { splitCommand } from './annotations-exec.ts';
+import { type AttachScope, EVAL_ATTACH_MIN_VERSION, FRAMES_MIN_VERSION } from './attach.ts';
 import {
   argvForCommand,
   attachGlobalFlags,
@@ -107,6 +108,8 @@ export interface ServeOptions {
   annotations: boolean;
   annotationHosts: string[];
   annotationMatches: string[];
+  annotationFrames: string[];
+  annotationExec?: string;
   events: string[];
   eventBuffer: number;
   eventHeartbeatMs: number;
@@ -168,6 +171,8 @@ function parseSingleFlag(
     annotations?: boolean;
     annotationHosts: string[];
     annotationMatches: string[];
+    annotationFrames: string[];
+    annotationExec?: string;
     events: string[];
     eventBuffer: number;
     eventHeartbeatMs: number;
@@ -231,6 +236,8 @@ function parseValueFlag(
     annotations?: boolean;
     annotationHosts: string[];
     annotationMatches: string[];
+    annotationFrames: string[];
+    annotationExec?: string;
     events: string[];
     eventBuffer: number;
     eventHeartbeatMs: number;
@@ -300,6 +307,12 @@ function parseValueFlag(
       break;
     case '--annotations-match':
       opts.annotationMatches.push(args[++i]);
+      break;
+    case '--annotations-frame':
+      opts.annotationFrames.push(args[++i]);
+      break;
+    case '--annotations-exec':
+      opts.annotationExec = args[++i];
       break;
     case '-H':
     case '--header': {
@@ -378,6 +391,8 @@ export function parseServeFlags(args: string[]): ServeOptions {
     annotations: false,
     annotationHosts: [] as string[],
     annotationMatches: [] as string[],
+    annotationFrames: [] as string[],
+    annotationExec: undefined as string | undefined,
     events: [] as string[],
     eventBuffer: 1000,
     eventHeartbeatMs: 15_000,
@@ -1707,6 +1722,34 @@ async function annotationScope(
   return { scope: { tab: resolved.tab }, exit: 0 };
 }
 
+function originError(flag: string, origin: string): string | undefined {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(origin);
+  } catch {}
+  if (
+    parsed &&
+    /^https?:$/.test(parsed.protocol) &&
+    parsed.origin === origin &&
+    parsed.hostname &&
+    !parsed.hostname.includes('*')
+  )
+    return undefined;
+  return `${flag} takes an origin such as https://example.com, not ${origin}`;
+}
+
+export function annotationOptionsError(options: ServeOptions): string | undefined {
+  for (const origin of options.annotationFrames) {
+    const problem = originError('--annotations-frame', origin);
+    if (problem) return problem;
+  }
+  if (options.annotationExec === undefined) return undefined;
+  const argv = splitCommand(options.annotationExec);
+  if (!argv) return '--annotations-exec has an unclosed quote or a trailing backslash';
+  if (argv.length === 0 || !argv[0]) return '--annotations-exec needs a command';
+  return undefined;
+}
+
 async function runAnnotationsServe(
   platform: Platform,
   options: ServeOptions,
@@ -1715,6 +1758,11 @@ async function runAnnotationsServe(
   generatedBearer: boolean
 ): Promise<number> {
   const label = 'mcpcat serve --annotations';
+  const invalid = annotationOptionsError(options);
+  if (invalid) {
+    await platform.write(2, sanitizeTerminal(`${label}: ${invalid}\n`));
+    return 2;
+  }
   const cliPath = await resolvePlaywrightCli(platform, options.webmcpPlaywrightCli);
   if (!cliPath) {
     await platform.write(
@@ -1730,11 +1778,12 @@ async function runAnnotationsServe(
       callTimeoutMs: options.callTimeout,
     })
   );
-  if (compareVersions(found ?? '0.0.0', EVAL_ATTACH_MIN_VERSION) < 0) {
+  const minimum = options.annotationFrames.length ? FRAMES_MIN_VERSION : EVAL_ATTACH_MIN_VERSION;
+  if (compareVersions(found ?? '0.0.0', minimum) < 0) {
     await platform.write(
       2,
       sanitizeTerminal(
-        `${label}: needs playwright-cli ${EVAL_ATTACH_MIN_VERSION} or newer for eval-attach (found ${found ?? 'unknown'}); update with: playwright-cli update\n`
+        `${label}: needs playwright-cli ${minimum} or newer for eval-attach${options.annotationFrames.length ? ' --frames' : ''} (found ${found ?? 'unknown'}); update with: playwright-cli update\n`
       )
     );
     return 2;
@@ -1750,6 +1799,9 @@ async function runAnnotationsServe(
     scope: resolved.scope,
     callTimeoutMs: options.callTimeout,
     maxOutput: options.maxOutput,
+    frames: options.annotationFrames,
+    exec: options.annotationExec === undefined ? undefined : splitCommand(options.annotationExec),
+    execEnv: buildChildEnv(platform, options.envAllow),
     report: (line) => platform.write(2, line),
   });
   try {
@@ -1764,10 +1816,13 @@ async function runAnnotationsServe(
         : 'hosts' in resolved.scope
           ? `hosts ${resolved.scope.hosts.join(', ')}`
           : `URLs ${resolved.scope.matches.join(', ')}`;
+    const inside = options.annotationFrames.length
+      ? `frames of ${options.annotationFrames.join(', ')} in ${where}`
+      : where;
     await platform.write(
       2,
       sanitizeTerminal(
-        `${label}: document.oai.annotation attached to ${where}; use the page's "Annotate" button, then "Send to agent"\n`
+        `${label}: document.oai.annotation attached to ${inside}; use the page's "Annotate" button, then "Send to agent"${options.annotationExec === undefined ? '' : '; each sent batch runs --annotations-exec'}\n`
       )
     );
     const getTools = () => handler.getTools();

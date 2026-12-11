@@ -1,13 +1,16 @@
 import type { Platform } from '../platform/types.ts';
 import { annotationApi } from './annotations-api.ts';
 import { annotationEditor } from './annotations-editor.ts';
+import { createBatchRunner } from './annotations-exec.ts';
+import { acceptAnnotation } from './annotations-schema.ts';
 import { type AttachEvent, type Attachment, type AttachScope, startAttachment } from './attach.ts';
 import type { JsonObjectSchema } from './catalog.ts';
+import { HOLDER_STOP_GRACE_MS } from './holder.ts';
 import type { RpcTool, ToolListing, ToolRunResult } from './jsonrpc.ts';
 import { runProcess, wrapUntrusted } from './webmcp.ts';
 
+export { ANNOTATION_BYTES, ANNOTATION_KEYS, acceptAnnotation } from './annotations-schema.ts';
 export const ANNOTATION_LIMIT = 200;
-export const ANNOTATION_BYTES = 65_536;
 export const RESPONSE_BUDGET = 1_000_000;
 export const WAIT_DEFAULT_S = 300;
 export const WAIT_MAX_S = 3600;
@@ -18,16 +21,25 @@ export interface AnnotationsOptions {
   scope: AttachScope;
   callTimeoutMs: number;
   maxOutput: number;
+  frames?: string[];
+  exec?: string[];
+  execEnv?: Record<string, string>;
   report(line: string): Promise<void> | void;
 }
 
-interface Stored {
-  annotation: Record<string, unknown>;
-  submitted: boolean;
+interface Place {
   tab?: string;
+  frameId?: string;
+  origin?: string;
 }
 
-interface Doc {
+interface Stored extends Place {
+  annotation: Record<string, unknown>;
+  submitted: boolean;
+  held?: boolean;
+}
+
+interface Doc extends Place {
   tab: string;
   url?: string;
   loaderId?: string;
@@ -42,11 +54,14 @@ function hexToken(bytes: number): string {
   ).join('');
 }
 
-export function pageScripts(channel: string): { api: string; editor: string } {
+export function pageScripts(channel: string, frames?: string[]): { api: string; editor: string } {
   const literal = JSON.stringify(channel);
+  const gate = frames?.length
+    ? `if (window.top !== window && ${JSON.stringify(frames)}.includes(location.origin)) `
+    : '';
   return {
-    api: `(${annotationApi.toString()})(${literal});\n`,
-    editor: `(${annotationEditor.toString()})(${literal}, send);\n`,
+    api: `${gate}(${annotationApi.toString()})(${literal});\n`,
+    editor: `${gate}(${annotationEditor.toString()})(${literal}, send);\n`,
   };
 }
 
@@ -91,6 +106,10 @@ export const ANNOTATION_TOOLS: RpcTool[] = [
       {
         active: { type: 'boolean', description: 'true to enter Annotation mode, false to exit' },
         tab: { type: 'string', description: 'Tab id (default: the most recent attached document)' },
+        frame: {
+          type: 'string',
+          description: 'Frame id of an attached child-frame document (from annotations_list)',
+        },
       },
       ['active']
     ),
@@ -112,6 +131,10 @@ export const ANNOTATION_TOOLS: RpcTool[] = [
           description: 'Stay in Annotation mode after the user saves or cancels',
         },
         tab: { type: 'string', description: 'Tab id (default: the most recent attached document)' },
+        frame: {
+          type: 'string',
+          description: 'Frame id of an attached child-frame document (from annotations_list)',
+        },
       },
       ['selector']
     ),
@@ -125,26 +148,33 @@ function argsObject(args: unknown): Record<string, unknown> {
     : {};
 }
 
-export function acceptAnnotation(payload: unknown): Record<string, unknown> | undefined {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
-  const record = payload as Record<string, unknown>;
-  if (typeof record.id !== 'string' || record.id.length === 0 || record.id.length > 64)
-    return undefined;
-  if (!['element', 'page', 'text', 'virtual'].includes(String(record.kind))) return undefined;
-  if (new TextEncoder().encode(JSON.stringify(record)).length > ANNOTATION_BYTES) return undefined;
-  return record;
+export function admitted(event: AttachEvent, frames: string[] | undefined): boolean {
+  const child = typeof event.parentFrameId === 'string' && event.parentFrameId.length > 0;
+  if (!frames?.length) return !child;
+  return child && typeof event.origin === 'string' && frames.includes(event.origin);
 }
 
-function createStore() {
+function placeOf(event: AttachEvent, frames: string[] | undefined): Place {
+  return frames?.length
+    ? { tab: event.tab, frameId: event.frameId, origin: event.origin }
+    : { tab: event.tab };
+}
+
+function keyOf(place: Place): string {
+  return place.frameId ?? place.tab ?? '';
+}
+
+function createStore(frames: string[] | undefined) {
   const stored: Stored[] = [];
   const docs = new Map<string, Doc>();
   const state = {
-    lastTab: undefined as string | undefined,
+    last: undefined as string | undefined,
     get mode() {
       return [...docs.values()].some((d) => d.active);
     },
   };
   let waiters: (() => void)[] = [];
+  let sent: (() => void) | undefined;
 
   const wake = () => {
     const pending = waiters;
@@ -160,35 +190,40 @@ function createStore() {
       if (type === 'discard') stored.splice(i, 1);
       else entry.submitted = true;
     }
-    if (type === 'submit') wake();
+    if (type !== 'submit') return;
+    sent?.();
+    wake();
   };
 
-  const onMessage = (message: Record<string, unknown>, tab: string | undefined) => {
+  const onMessage = (message: Record<string, unknown>, place: Place) => {
     if (message.type === 'annotation') {
       const annotation = acceptAnnotation(message.annotation);
       if (!annotation) return;
       if (stored.length >= ANNOTATION_LIMIT) stored.shift();
-      stored.push({ annotation, submitted: false, tab });
+      stored.push({ annotation, submitted: false, ...place });
     } else if (message.type === 'submit' || message.type === 'discard') {
       settle(message.type, message.ids);
     } else if (message.type === 'mode') {
-      const key = tab ?? '';
-      const doc = docs.get(key) ?? { tab: key, active: false };
+      const key = keyOf(place);
+      const doc = docs.get(key) ?? { ...place, tab: place.tab ?? '', active: false };
       docs.set(key, { ...doc, active: message.active === true });
     }
   };
 
   const onEvent = (event: AttachEvent) => {
-    if (event.tab) state.lastTab = event.tab;
+    if (!admitted(event, frames)) return;
+    const place = placeOf(event, frames);
+    if (event.tab) state.last = keyOf(place);
     if (event.event === 'document-ready' && event.tab) {
-      docs.set(event.tab, {
+      docs.set(keyOf(place), {
+        ...place,
         tab: event.tab,
         url: event.url,
         loaderId: event.loaderId,
         active: false,
       });
     } else if (event.event === 'message' && event.payload && typeof event.payload === 'object') {
-      onMessage(event.payload as Record<string, unknown>, event.tab);
+      onMessage(event.payload as Record<string, unknown>, place);
     }
   };
 
@@ -196,6 +231,7 @@ function createStore() {
     ...e.annotation,
     status: e.submitted ? 'sent' : 'saved',
     tab: e.tab,
+    ...(e.frameId ? { frameId: e.frameId, origin: e.origin } : {}),
   });
   const listing = (entries: Stored[], more = 0) =>
     JSON.stringify(
@@ -253,8 +289,31 @@ function createStore() {
     closed = true;
     wake();
   };
+  const restore = (entries: Stored[]) => {
+    for (const entry of entries) entry.held = true;
+    stored.unshift(...entries);
+    while (stored.length > ANNOTATION_LIMIT) stored.shift();
+    wake();
+  };
+  const onSent = (listener: () => void) => {
+    sent = listener;
+  };
+  const documents = () => [...docs.values()];
+  const doc = (key: string | undefined) => (key === undefined ? undefined : docs.get(key));
 
-  return { state, onEvent, page, listing, waitSubmitted, close };
+  return {
+    state,
+    onEvent,
+    page,
+    listing,
+    waitSubmitted,
+    close,
+    restore,
+    onSent,
+    entryOf,
+    documents,
+    doc,
+  };
 }
 
 const untrusted = (text: string): ToolRunResult => ({
@@ -270,21 +329,47 @@ const MODE_SCRIPT = (active: boolean) =>
 const REQUEST_SCRIPT = (selector: string, request: Record<string, unknown>) =>
   `(() => { const a = document.oai && document.oai.annotation; if (!a) return "unavailable"; const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return JSON.stringify({ accepted: false, reason: "no element matches the selector" }); el.scrollIntoView({ block: "center" }); return JSON.stringify(a.request(el, ${JSON.stringify(request)})); })()`;
 
+interface EvalTarget {
+  tab: string;
+  frameId?: string;
+  loaderId?: string;
+}
+
+interface FrameAccess {
+  session: string;
+  attachmentId?: string;
+}
+
+function evalArgv(
+  options: AnnotationsOptions,
+  target: EvalTarget,
+  expression: string,
+  access: FrameAccess
+): string[] | string {
+  const argv = [options.playwrightCli];
+  if (options.cdp) argv.push('--cdp', options.cdp);
+  if (!target.frameId) {
+    argv.push('eval', expression, '--tab', target.tab);
+    return argv;
+  }
+  if (!access.attachmentId || !target.loaderId)
+    return 'the page API attachment has not reported that frame yet; wait for it or reload the frame';
+  argv.push('-s', access.session, 'eval', expression, '--tab', target.tab);
+  argv.push('--attachment', access.attachmentId, '--frame', target.frameId);
+  argv.push('--loader', target.loaderId);
+  return argv;
+}
+
 async function evalInPage(
   platform: Platform,
   options: AnnotationsOptions,
-  tab: string | undefined,
-  expression: string
+  target: EvalTarget | string,
+  expression: string,
+  access: FrameAccess
 ): Promise<ToolRunResult> {
-  if (!tab)
-    return {
-      stdout: '',
-      stderr: 'no attached document yet; open a matching page first',
-      exitCode: 1,
-    };
-  const argv = [options.playwrightCli];
-  if (options.cdp) argv.push('--cdp', options.cdp);
-  argv.push('eval', expression, '--tab', tab);
+  if (typeof target === 'string') return { stdout: '', stderr: target, exitCode: 1 };
+  const argv = evalArgv(options, target, expression, access);
+  if (typeof argv === 'string') return { stdout: '', stderr: argv, exitCode: 1 };
   const result = await runProcess(
     platform,
     argv,
@@ -299,24 +384,46 @@ async function evalInPage(
   if (text === '"unavailable"' || text === 'unavailable')
     return {
       stdout: '',
-      stderr:
-        'document.oai.annotation is not installed in that tab yet; reload it or wait for the attachment',
+      stderr: `document.oai.annotation is not installed in that ${target.frameId ? 'frame' : 'tab'} yet; reload it or wait for the attachment`,
       exitCode: 1,
     };
   return untrusted(text);
+}
+
+function reportRefusals(options: AnnotationsOptions, access: FrameAccess) {
+  const told = new Set<string>();
+  return (event: AttachEvent) => {
+    if (event.event === 'ready') access.attachmentId = event.attachmentId;
+    if (event.event === 'disconnected') access.attachmentId = undefined;
+    if (event.event !== 'refused') return;
+    if (!options.frames?.length) {
+      if (event.reason === 'late')
+        void options.report(
+          `${LABEL}: tab ${event.tab ?? '?'} ran its first script before the page API could be installed early; reload the tab to retry\n`
+        );
+      return;
+    }
+    if (!event.parentFrameId || event.reason === 'origin-not-requested') return;
+    const key = `${event.frameId ?? '?'}:${event.reason ?? '?'}`;
+    if (told.has(key)) return;
+    told.add(key);
+    void options.report(
+      `${LABEL}: frame ${event.frameId ?? '?'} in tab ${event.tab ?? '?'} was refused (${event.reason ?? 'no reason'}); the annotation tools are unavailable there\n`
+    );
+  };
 }
 
 async function startPageAttachments(
   platform: Platform,
   options: AnnotationsOptions,
   dir: string,
-  session: string,
+  access: FrameAccess,
   channel: string,
   onEvent: (event: AttachEvent) => void
 ): Promise<{ attachments: Attachment[]; problem?: string }> {
   try {
     await platform.fs.mkdirExclusive(dir);
-    const scripts = pageScripts(channel);
+    const scripts = pageScripts(channel, options.frames);
     await platform.fs.writeFile(`${dir}/api.js`, scripts.api, { mode: 0o600 });
     await platform.fs.writeFile(`${dir}/editor.js`, scripts.editor, { mode: 0o600 });
   } catch (err) {
@@ -329,29 +436,24 @@ async function startPageAttachments(
     playwrightCli: options.playwrightCli,
     cdp: options.cdp,
     scope: options.scope,
+    early: true,
+    frames: options.frames?.length ? options.frames : undefined,
     readyTimeoutMs: Math.min(options.callTimeoutMs, 20_000),
     report: options.report,
   };
   const api = startAttachment(platform, {
     ...common,
-    session: `${session}-api`,
+    session: access.session,
     file: `${dir}/api.js`,
     world: 'main',
-    early: true,
     label: `${LABEL} (page API)`,
   });
-  api.onEvent((event) => {
-    if (event.event === 'refused' && event.reason === 'late')
-      void options.report(
-        `${LABEL}: tab ${event.tab ?? '?'} ran its first script before the page API could be installed early; reload the tab to retry\n`
-      );
-  });
+  api.onEvent(reportRefusals(options, access));
   const editor = startAttachment(platform, {
     ...common,
-    session: `${session}-editor`,
+    session: access.session.replace(/-api$/, '-editor'),
     file: `${dir}/editor.js`,
     world: 'isolated',
-    early: true,
     label: `${LABEL} (editor)`,
   });
   editor.onEvent(onEvent);
@@ -366,16 +468,47 @@ export function createAnnotationsHandler(platform: Platform, options: Annotation
   const channel = `mcpcat-annotations-${hexToken(8)}`;
   const session = `mcpcat-annotations-${hexToken(4)}`;
   const dir = `${(platform.env.TMPDIR ?? '/tmp').replace(/\/+$/, '')}/${session}`;
-  const store = createStore();
-  if ('tab' in options.scope) store.state.lastTab = options.scope.tab;
+  const store = createStore(options.frames);
+  const access: FrameAccess = { session: `${session}-api` };
+  const scopeTab = 'tab' in options.scope ? options.scope.tab : undefined;
+  const runner = options.exec?.length
+    ? createBatchRunner(platform, {
+        argv: options.exec,
+        env: options.execEnv ?? {},
+        timeoutMs: options.callTimeoutMs,
+        label: `${LABEL} --annotations-exec`,
+        report: options.report,
+      })
+    : undefined;
   let attachments: Attachment[] = [];
+
+  const flush = () => {
+    if (!runner) return;
+    for (;;) {
+      const taken = store.page((e) => e.submitted && !e.held, true);
+      if (!taken.entries.length) return;
+      const entries = taken.entries;
+      void runner
+        .deliver({
+          eventId: `annotations-${hexToken(12)}`,
+          data: {
+            documents: store.documents(),
+            annotations: entries.map(store.entryOf),
+          },
+        })
+        .then((ok) => {
+          if (!ok) store.restore(entries);
+        });
+    }
+  };
+  store.onSent(flush);
 
   async function start(): Promise<string | undefined> {
     const started = await startPageAttachments(
       platform,
       options,
       dir,
-      session,
+      access,
       channel,
       store.onEvent
     );
@@ -393,26 +526,38 @@ export function createAnnotationsHandler(platform: Platform, options: Annotation
     return untrusted(store.listing(sent.entries, sent.more));
   }
 
-  async function request(
-    args: Record<string, unknown>,
-    tab: string | undefined
-  ): Promise<ToolRunResult> {
+  function target(args: Record<string, unknown>): EvalTarget | string {
+    if (typeof args.frame === 'string') {
+      const doc = store.doc(args.frame);
+      if (!doc?.frameId) return `no attached frame ${args.frame}; see annotations_list`;
+      return { tab: doc.tab, frameId: doc.frameId, loaderId: doc.loaderId };
+    }
+    if (options.frames?.length) {
+      const doc = typeof args.tab === 'string' ? undefined : store.doc(store.state.last);
+      if (doc?.frameId) return { tab: doc.tab, frameId: doc.frameId, loaderId: doc.loaderId };
+      return 'no attached frame yet; open a page of a --annotations-frame origin in a frame first';
+    }
+    const tab = typeof args.tab === 'string' ? args.tab : (store.state.last ?? scopeTab);
+    return tab ? { tab } : 'no attached document yet; open a matching page first';
+  }
+
+  async function request(args: Record<string, unknown>): Promise<ToolRunResult> {
     if (typeof args.selector !== 'string' || !args.selector)
       return { stdout: '', stderr: 'selector must be a non-empty string', exitCode: 2 };
     return evalInPage(
       platform,
       options,
-      tab,
+      target(args),
       REQUEST_SCRIPT(args.selector, {
         initialComment: typeof args.comment === 'string' ? args.comment.slice(0, 240) : undefined,
         enterAnnotationMode: args.enter_annotation_mode === true,
-      })
+      }),
+      access
     );
   }
 
   async function callTool(name: string, rawArgs: unknown): Promise<ToolRunResult> {
     const args = argsObject(rawArgs);
-    const tab = typeof args.tab === 'string' ? args.tab : store.state.lastTab;
     switch (name) {
       case 'annotations_list':
       case 'annotations_take': {
@@ -422,9 +567,15 @@ export function createAnnotationsHandler(platform: Platform, options: Annotation
       case 'annotations_wait':
         return wait(args);
       case 'annotation_mode':
-        return evalInPage(platform, options, tab, MODE_SCRIPT(args.active === true));
+        return evalInPage(
+          platform,
+          options,
+          target(args),
+          MODE_SCRIPT(args.active === true),
+          access
+        );
       case 'annotation_request':
-        return request(args, tab);
+        return request(args);
       default:
         return { stdout: '', stderr: `unknown tool: ${name}`, exitCode: 2 };
     }
@@ -437,6 +588,7 @@ export function createAnnotationsHandler(platform: Platform, options: Annotation
   async function close(): Promise<void> {
     store.close();
     await Promise.all(attachments.map((a) => a.stop()));
+    await runner?.stop(HOLDER_STOP_GRACE_MS);
     if (platform.fs.unlink) {
       for (const file of ['api.js', 'editor.js'])
         await platform.fs.unlink(`${dir}/${file}`).catch(() => {});
