@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+  <head>
+    <title>loading</title>
+    <script>
+    let opaque = false;
+    let loaded = false;
+    const done = () => {
+      if (opaque && loaded) document.title = 'ready';
+    };
+    addEventListener('message', (event) => {
+      if (event.data?.loaded) {
+        opaque = true;
+        done();
+      }
+    });
+    addEventListener('load', () => {
+      loaded = true;
+      done();
+    });
+    </script>
+  </head>
+  <body>
+    <p id="top">top</p>
+    <iframe id="inner" src="/frame-child.html"></iframe>
+    <iframe
+      id="opaque"
+      sandbox="allow-scripts"
+      srcdoc="<p>opaque</p><script>addEventListener('message', (event) => { eval(event.data.api); parent.postMessage({ after: Boolean(document.oai) }, '*'); }); parent.postMessage({ loaded: true }, '*');</script>"
+    ></iframe>
+  </body>
+</html>

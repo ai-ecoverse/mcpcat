@@ -350,6 +350,13 @@ Annotations (--experimental annotations; can change in any minor release):
   --annotations-host <p>     Attach to every top-frame document on a host, exact or
                              *.example.com (repeatable)
   --annotations-match <glob> Attach to URLs matching scheme://host/path* (repeatable)
+  --annotations-frame <o>    Attach only inside child frames of origin o in those tabs,
+                             never their top-frame document (repeatable; eval-attach
+                             --frames, needs playwright-cli 1.54.0+)
+  --annotations-exec '<cmd>' Run cmd (split like a shell, no shell) once per batch the
+                             user sends, with the batch on stdin as one EventOccurrence
+                             JSON line; exit 0 removes it, any failure keeps it for
+                             annotations_wait
   --cdp <url>, --playwright-cli <path>  As for --webmcp
 
 Events (--experimental events; can change in any minor release):
@@ -375,6 +382,9 @@ Examples:
   mcpcat serve --proxy https://mcp.example.com/mcp --http 8811 --bearer '\${LOCAL}'
   mcpcat serve --webmcp --cdp http://127.0.0.1:9333 --http 8812 --no-auth
   mcpcat --experimental annotations serve --annotations --annotations-host localhost
+  mcpcat --experimental annotations serve --annotations --tab <id> --http 0 --no-auth
+    --annotations-frame https://main--site--org.aem.page
+    --annotations-exec 'agent send cone --lick=webhook --source review -'
 `;
 }
 
@@ -1453,6 +1463,16 @@ async function dispatchServeVerb(
     await platform.write(
       2,
       'mcpcat serve: --event, --event-file and --webhook-allow need --experimental events\n'
+    );
+    return 2;
+  }
+  if (
+    !serveOptions.annotations &&
+    (serveOptions.annotationFrames.length > 0 || serveOptions.annotationExec !== undefined)
+  ) {
+    await platform.write(
+      2,
+      'mcpcat serve: --annotations-frame and --annotations-exec need --annotations\n'
     );
     return 2;
   }

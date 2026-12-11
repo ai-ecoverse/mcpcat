@@ -10,6 +10,7 @@ import {
 } from './holder.ts';
 
 export const EVAL_ATTACH_MIN_VERSION = '1.52.0';
+export const FRAMES_MIN_VERSION = '1.54.0';
 
 export type AttachScope = { tab: string } | { hosts: string[] } | { matches: string[] };
 
