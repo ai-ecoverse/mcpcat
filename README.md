@@ -57,6 +57,10 @@ The package ships an [Agent Skill](https://agentskills.io/specification) that te
 
 The default `mcp.json` is `~/.pi/agent/mcp.json`, or `$PI_CODING_AGENT_DIR/mcp.json` when that is set. In seven the agent reads only `/etc/slicc/agent/mcp.json`: `mcpcat` running as root uses that file (mode 0600), and a regular user adds servers for the agent in Settings › MCP servers.
 
+## Go module
+
+The repository is also the Go module `github.com/ai-ecoverse/mcpcat`, so Go hosts embed the annotation editor without npm. Package `github.com/ai-ecoverse/mcpcat/annotations` embeds `annotations/annotations.json`, which `npm run build` writes from `dist/annotations.mjs`. `annotations.Bundled()` returns a `Bundle` with `AnnotationsVersion`, `Bytes` and `Keys` (`ANNOTATION_BYTES` and `ANNOTATION_KEYS`), and `API`, `Editor` and `Accept`, the `toString()` of `annotationApi`, `annotationEditor` and `acceptAnnotation` (`Accept` reads `ANNOTATION_BYTES` and `ANNOTATION_KEYS` from its scope); `annotations.JSON()` returns the file. Module versions are mcpcat's release tags, so `go get github.com/ai-ecoverse/mcpcat@vX.Y.Z` takes the bundle of npm version X.Y.Z. The file names no npm version: `runtime/debug.ReadBuildInfo` reports the module version. An integration test fails when the committed file differs from the build.
+
 ## License
 
 Apache-2.0
