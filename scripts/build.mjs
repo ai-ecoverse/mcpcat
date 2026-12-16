@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { writeBundle } from './annotations.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -100,8 +101,10 @@ await esbuild.build({
   logLevel: 'info',
 });
 
+await writeBundle();
+
 console.log(
-  'built dist/host/mcpcat.mjs, dist/host/codemode-worker.mjs, dist/kernel/mcpcat.mjs, dist/annotations.mjs, and dist/quickjs.wasm'
+  'built dist/host/mcpcat.mjs, dist/host/codemode-worker.mjs, dist/kernel/mcpcat.mjs, dist/annotations.mjs, annotations/annotations.json, and dist/quickjs.wasm'
 );
 
 await import('./notices.mjs');

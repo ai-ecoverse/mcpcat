@@ -1,7 +1,7 @@
 {
   "extends": ["@ai-ecoverse/slicc-shared-web/biome"],
   "files": {
-    "includes": ["**", "!docs/spec.html"]
+    "includes": ["**", "!docs/spec.html", "!annotations/annotations.json"]
   },
   "overrides": [
     {
