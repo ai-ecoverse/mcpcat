@@ -1,7 +1,8 @@
 import './helpers/isolate.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,68 @@ const changed = (stored, built) => {
   );
   return fields.length > 0 ? `differs in ${fields.join(', ')}` : 'differs in formatting';
 };
+
+const withGo = (t, body) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'mcpcat-go-'));
+  const env = {
+    ...process.env,
+    GOTOOLCHAIN: 'local',
+    GOWORK: 'off',
+    GOFLAGS: '-mod=mod -modcacherw',
+    GOCACHE: join(scratch, 'cache'),
+    GOMODCACHE: join(scratch, 'mod'),
+    GOPATH: join(scratch, 'path'),
+    CGO_ENABLED: '0',
+  };
+  const go = (cwd, ...args) =>
+    spawnSync('go', args, { cwd, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
+  try {
+    if (go(root, 'version').error?.code === 'ENOENT') {
+      assert.ok(!process.env.CI, 'go is not on PATH, and CI runs the Go checks');
+      t.skip('go is not on PATH');
+      return;
+    }
+    body(go, scratch);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+};
+
+const consumerMain = `package main
+
+import (
+\t"bytes"
+\t"encoding/json"
+\t"os"
+
+\t"github.com/ai-ecoverse/mcpcat/annotations"
+)
+
+func main() {
+\tfirst := annotations.Bundled()
+\tfirst.Keys[0] = ""
+\traw := annotations.JSON()
+\traw[0] = 0
+\tdecoder := json.NewDecoder(bytes.NewReader(annotations.JSON()))
+\tdecoder.DisallowUnknownFields()
+\tvar strict annotations.Bundle
+\tdecodeErr := ""
+\tif err := decoder.Decode(&strict); err != nil {
+\t\tdecodeErr = err.Error()
+\t}
+\tout := map[string]any{
+\t\t"bundle":    annotations.Bundled(),
+\t\t"json":      string(annotations.JSON()),
+\t\t"keysFresh": annotations.Bundled().Keys[0] != "",
+\t\t"jsonFresh": annotations.JSON()[0] == '{',
+\t\t"strict":    strict,
+\t\t"decodeErr": decodeErr,
+\t}
+\tif err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+\t\tos.Exit(1)
+\t}
+}
+`;
 
 describe('the Go module', () => {
   it('commits the annotations bundle that dist/annotations.mjs builds', async () => {
@@ -105,21 +168,42 @@ describe('the Go module', () => {
     assert.deepEqual(go, []);
   });
 
-  it('passes go vet and its Go tests', { timeout: 180_000 }, (t) => {
-    const env = { ...process.env, GOTOOLCHAIN: 'local', GOWORK: 'off', CGO_ENABLED: '0' };
-    const go = (...args) =>
-      spawnSync('go', args, { cwd: root, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
-    if (go('version').error?.code === 'ENOENT') {
-      assert.ok(!process.env.CI, 'go is not on PATH, and CI runs go vet and the Go tests');
-      t.skip('go is not on PATH');
-      return;
-    }
-    for (const args of [
-      ['vet', './...'],
-      ['test', '-count=1', './annotations/'],
-    ]) {
-      const run = go(...args);
-      assert.equal(run.status, 0, `go ${args.join(' ')}\n${run.stdout}${run.stderr}`);
-    }
+  it('passes go vet', { timeout: 180_000 }, (t) => {
+    withGo(t, (go) => {
+      const run = go(root, 'vet', './...');
+      assert.equal(run.status, 0, `go vet ./...\n${run.stdout}${run.stderr}`);
+    });
+  });
+
+  it('serves the committed bundle to a Go module that requires it', { timeout: 180_000 }, (t) => {
+    withGo(t, (go, scratch) => {
+      const consumer = join(scratch, 'consumer');
+      mkdirSync(consumer);
+      writeFileSync(
+        join(consumer, 'go.mod'),
+        `module example.com/consumer\n\ngo 1.26.5\n\nrequire github.com/ai-ecoverse/mcpcat v0.0.0\n\nreplace github.com/ai-ecoverse/mcpcat => ${JSON.stringify(root)}\n`
+      );
+      writeFileSync(join(consumer, 'main.go'), consumerMain);
+      const vet = go(consumer, 'vet', './...');
+      assert.equal(vet.status, 0, `go vet ./...\n${vet.stdout}${vet.stderr}`);
+      const run = go(consumer, 'run', '.');
+      assert.equal(run.status, 0, `go run .\n${run.stdout}${run.stderr}`);
+      const out = JSON.parse(run.stdout);
+      const text = committed();
+      const json = JSON.parse(text);
+      assert.deepEqual(out.bundle, json);
+      assert.equal(out.json, text);
+      assert.equal(out.decodeErr, '');
+      assert.deepEqual(out.strict, json);
+      assert.equal(out.keysFresh, true, 'Bundled shares Keys between calls');
+      assert.equal(out.jsonFresh, true, 'JSON shares its bytes between calls');
+      for (const [field, name] of [
+        ['api', 'annotationApi'],
+        ['editor', 'annotationEditor'],
+        ['accept', 'acceptAnnotation'],
+      ]) {
+        assert.ok(out.bundle[field].startsWith(`function ${name}(`), field);
+      }
+    });
   });
 });
