@@ -2,6 +2,9 @@ export default {};
 export function spawn() {
   throw new Error('not available in kernel');
 }
+export function spawnSync() {
+  throw new Error('not available in kernel');
+}
 export function createInterface() {
   throw new Error('not available in kernel');
 }
