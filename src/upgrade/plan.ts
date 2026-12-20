@@ -93,9 +93,7 @@ export function isNewer(latest: string, current: string): boolean {
 }
 
 export type Plan =
-  | { kind: 'report'; text: string }
-  | { kind: 'refuse'; text: string }
-  | { kind: 'replace' };
+  { kind: 'report'; text: string } | { kind: 'refuse'; text: string } | { kind: 'replace' };
 
 export function plan(currentVersion: string, latest: string, check: boolean, force: boolean): Plan {
   const dev = isDevelopment(currentVersion);
