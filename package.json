@@ -76,7 +76,7 @@
     "esbuild": "0.28.2",
     "happy-dom": "21.0.4",
     "lefthook": "2.3.3",
-    "monocart-coverage-reports": "3.3.1",
+    "monocart-coverage-reports": "3.3.2",
     "proper-lockfile": "4.1.2",
     "quickjs-wasi": "3.10.0",
     "semantic-release": "26.0.2",
