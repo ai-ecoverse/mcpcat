@@ -79,7 +79,7 @@
     "monocart-coverage-reports": "3.3.2",
     "proper-lockfile": "4.1.2",
     "quickjs-wasi": "3.10.0",
-    "semantic-release": "26.0.2",
+    "semantic-release": "26.0.3",
     "typescript": "7.1.2"
   },
   "overrides": {
