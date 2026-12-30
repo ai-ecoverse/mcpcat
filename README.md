@@ -1,5 +1,7 @@
 # mcpcat
 
+![A black cat is about to plug its own tail into a wall socket](https://raw.githubusercontent.com/ai-ecoverse/mcpcat/main/docs/hero.webp)
+
 A curl for the Model Context Protocol. One command that talks to any MCP server from a shell, and turns any shell command into an MCP server.
 
 ## Install
